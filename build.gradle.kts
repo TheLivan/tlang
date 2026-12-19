@@ -1,26 +1,37 @@
-plugins {
-    id("java")
-}
+import org.gradle.api.plugins.JavaPlugin
+import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.api.tasks.testing.Test
+import org.gradle.jvm.toolchain.JavaLanguageVersion
 
-group = "com.thelivan.tlang"
-version = "1.0-SNAPSHOT"
+subprojects {
+    group = "com.thelivan.tlang"
+    version = "1.0-SNAPSHOT"
 
-repositories {
-    mavenCentral()
-}
+    repositories {
+        mavenCentral()
+    }
 
-dependencies {
-    compileOnly("org.projectlombok:lombok:1.18.44")
-    annotationProcessor("org.projectlombok:lombok:1.18.44")
+    plugins.withType<JavaPlugin> {
+        extensions.configure<JavaPluginExtension> {
+            toolchain {
+                languageVersion = JavaLanguageVersion.of(21)
+            }
+        }
 
-    testCompileOnly("org.projectlombok:lombok:1.18.44")
-    testAnnotationProcessor("org.projectlombok:lombok:1.18.44")
+        tasks.withType<JavaCompile>().configureEach {
+            options.release = 21
+            options.encoding = "UTF-8"
+        }
 
-    testImplementation(platform("org.junit:junit-bom:5.10.0"))
-    testImplementation("org.junit.jupiter:junit-jupiter")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-}
+        tasks.withType<Test>().configureEach {
+            useJUnitPlatform()
+        }
 
-tasks.test {
-    useJUnitPlatform()
+        dependencies {
+            add("testImplementation", platform("org.junit:junit-bom:5.10.0"))
+            add("testImplementation", "org.junit.jupiter:junit-jupiter")
+            add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
+        }
+    }
 }
