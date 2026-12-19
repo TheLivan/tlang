@@ -1,0 +1,355 @@
+package com.thelivan.tlang.cli;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class CliTest {
+  private static final String VALID_SOURCE = "module demo\npub fn answer() -> Int { 42 }\n";
+  private static final String INVALID_LEXER_SOURCE =
+      "module demo\npub fn answer() -> Int { 42; }\n";
+
+  private record RunResult(int exitCode, String stdout, String stderr) {}
+
+  private static RunResult invoke(String... args) {
+    var outBytes = new ByteArrayOutputStream();
+    var errBytes = new ByteArrayOutputStream();
+    try (var out = new PrintStream(outBytes, true, StandardCharsets.UTF_8);
+        var err = new PrintStream(errBytes, true, StandardCharsets.UTF_8)) {
+      int code = Main.run(args, out, err);
+      return new RunResult(
+          code,
+          outBytes.toString(StandardCharsets.UTF_8),
+          errBytes.toString(StandardCharsets.UTF_8));
+    }
+  }
+
+  @Test
+  void checkValidSourceSucceeds(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("demo.tl");
+    Files.writeString(file, VALID_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult result = invoke("check", file.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode());
+    assertEquals("", result.stdout());
+    assertEquals("", result.stderr());
+  }
+
+  @Test
+  void checkValidSourceJsonOutputsSpecSchema(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("demo.tl");
+    Files.writeString(file, VALID_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult result = invoke("check", "--json", file.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode());
+    assertEquals("", result.stderr());
+
+    JsonObject root = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertEquals(Set.of("ok", "durationMs", "diagnostics"), root.keySet());
+    assertTrue(root.get("ok").getAsBoolean());
+    assertTrue(root.get("durationMs").getAsLong() >= 0L);
+    assertEquals(0, root.getAsJsonArray("diagnostics").size());
+  }
+
+  @Test
+  void checkInvalidLexerSyntaxReportsE003ToStderr(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("bad.tl");
+    Files.writeString(file, INVALID_LEXER_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult result = invoke("check", file.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stdout());
+    assertTrue(result.stderr().contains("E003_SEMICOLON_FORBIDDEN"));
+    assertTrue(result.stderr().contains(file.toString()));
+    assertFalse(result.stderr().contains("\tat "));
+  }
+
+  @Test
+  void checkInvalidLexerSyntaxJsonReportsE003(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("bad.tl");
+    Files.writeString(file, INVALID_LEXER_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult result = invoke("check", "--json", file.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stderr());
+
+    JsonObject root = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertEquals(Set.of("ok", "durationMs", "diagnostics"), root.keySet());
+    assertFalse(root.get("ok").getAsBoolean());
+    assertTrue(root.get("durationMs").getAsLong() >= 0L);
+
+    JsonArray diagnostics = root.getAsJsonArray("diagnostics");
+    assertTrue(diagnostics.size() >= 1);
+
+    JsonObject e003 = null;
+    for (JsonElement element : diagnostics) {
+      JsonObject diag = element.getAsJsonObject();
+      if ("E003_SEMICOLON_FORBIDDEN".equals(diag.get("code").getAsString())) {
+        e003 = diag;
+        break;
+      }
+    }
+    assertNotNull(e003, "Expected E003_SEMICOLON_FORBIDDEN in diagnostics: " + result.stdout());
+    assertEquals(
+        Set.of(
+            "code",
+            "severity",
+            "file",
+            "span",
+            "message",
+            "expected",
+            "found",
+            "candidates",
+            "suggestedFixes"),
+        e003.keySet());
+    assertEquals("error", e003.get("severity").getAsString());
+    assertEquals(file.toString(), e003.get("file").getAsString());
+    assertEquals(";", e003.get("found").getAsString());
+
+    JsonObject span = e003.getAsJsonObject("span");
+    assertEquals(2, span.get("startLine").getAsInt());
+    assertEquals(28, span.get("startCol").getAsInt());
+    assertEquals(2, span.get("endLine").getAsInt());
+    assertEquals(29, span.get("endCol").getAsInt());
+
+    JsonArray fixes = e003.getAsJsonArray("suggestedFixes");
+    assertFalse(fixes.isEmpty());
+    JsonObject edit = fixes.get(0).getAsJsonObject().getAsJsonObject("edit");
+    assertEquals("", edit.get("replacement").getAsString());
+  }
+
+  @Test
+  void checkReportsEffectsAndMissingVariants(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("demo.tl");
+    Files.writeString(
+        file,
+        """
+        module demo
+        import std.io
+        fn log() { io.println("test") }
+        fn value(v: Option[Int]) -> Int { match v { None -> 0 } }
+        """);
+    var result = invoke("check", "--json", file.toString());
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stderr());
+    var report = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertFalse(report.get("ok").getAsBoolean());
+    var diagnostics = report.getAsJsonArray("diagnostics");
+    assertEquals(2, diagnostics.size());
+    var effect = diagnostics.get(0).getAsJsonObject();
+    assertEquals("E301_IMPURE_CALL", effect.get("code").getAsString());
+    assertEquals(12, effect.getAsJsonObject("span").get("startCol").getAsInt());
+    assertEquals(30, effect.getAsJsonObject("span").get("endCol").getAsInt());
+    var match = diagnostics.get(1).getAsJsonObject();
+    assertEquals("E204_NON_EXHAUSTIVE_MATCH", match.get("code").getAsString());
+    assertEquals(35, match.getAsJsonObject("span").get("startCol").getAsInt());
+    assertEquals(56, match.getAsJsonObject("span").get("endCol").getAsInt());
+    assertEquals("Some", match.getAsJsonArray("candidates").get(0).getAsString());
+  }
+
+  @Test
+  void buildValidSourceWritesToExplicitOutputDir(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("demo.tl");
+    Path outDir = tempDir.resolve("out");
+    Files.writeString(file, VALID_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult result = invoke("build", file.toString(), "-o", outDir.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode());
+    assertEquals("", result.stderr());
+    assertTrue(Files.isRegularFile(outDir.resolve("demo.class")));
+    assertTrue(Files.isRegularFile(outDir.resolve("sources/demo.java")));
+    assertTrue(Files.isRegularFile(outDir.resolve("sources/demo.java.map.tsv")));
+  }
+
+  @Test
+  void buildInvalidLexerSyntaxFailsWithE003(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("bad.tl");
+    Path outDir = tempDir.resolve("out");
+    Files.writeString(file, INVALID_LEXER_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult result = invoke("build", file.toString(), "-o", outDir.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stdout());
+    assertTrue(result.stderr().contains("E003_SEMICOLON_FORBIDDEN"));
+    assertFalse(result.stderr().contains("\tat "));
+  }
+
+  @Test
+  void acceptsFlexibleFlagOrder(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("demo.tl");
+    Path dir = tempDir.resolve("custom out");
+    Files.writeString(file, VALID_SOURCE);
+    assertEquals(Main.EXIT_OK, invoke("build", "-o", dir.toString(), file.toString()).exitCode());
+    assertTrue(Files.isRegularFile(dir.resolve("demo.class")));
+    var result = invoke("check", file.toString(), "--json");
+    assertTrue(JsonParser.parseString(result.stdout()).getAsJsonObject().get("ok").getAsBoolean());
+  }
+
+  @Test
+  void showsHelpForEachCommand() {
+    var root = invoke("--help");
+    assertEquals(Main.EXIT_OK, root.exitCode());
+    assertTrue(root.stdout().contains("Commands:"));
+    for (String command : List.of("build", "check", "run")) {
+      var result = invoke(command, "--help");
+      assertEquals(Main.EXIT_OK, result.exitCode());
+      assertTrue(result.stdout().contains("Usage: tlang " + command));
+      assertEquals("", result.stderr());
+    }
+  }
+
+  @Test
+  void runsPrivateMainInQualifiedModule(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("hello world.tl");
+    Files.writeString(
+        file,
+        """
+        module example.hello
+        import std.io
+        io fn main() {
+          io.println("Привет, мир!")
+        }
+        """);
+    var result = invoke("run", file.toString(), "--", "--help", "@literal", "a b");
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals("Привет, мир!" + System.lineSeparator(), result.stdout());
+    assertEquals("", result.stderr());
+    try (var files = Files.list(dir)) {
+      assertEquals(List.of(file), files.toList());
+    }
+  }
+
+  @Test
+  void runNeverReusesAStaleClass(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("main.tl");
+    Files.writeString(file, "module hello\nimport std.io\npub io fn main() { io.println(\"ok\") }");
+    var ok = invoke("run", file.toString());
+    assertEquals(Main.EXIT_OK, ok.exitCode(), ok.stderr());
+    assertEquals("ok" + System.lineSeparator(), ok.stdout());
+    Files.writeString(file, "module hello\nimport std.io\nfn main() { io.println(\"oops\") }");
+    var invalid = invoke("run", file.toString());
+    assertEquals(Main.EXIT_ERROR, invalid.exitCode());
+    assertTrue(invalid.stderr().contains("E301_IMPURE_CALL"));
+    assertEquals("", invalid.stdout());
+    Files.writeString(file, "module hello\nfn main() { todo() }");
+    assertTrue(invoke("run", file.toString()).stderr().contains("E401_TODO_IN_BUILD"));
+  }
+
+  @Test
+  void rejectsAbsentOrIncompatibleEntryPoint(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("demo.tl");
+    for (String source :
+        List.of(
+            VALID_SOURCE,
+            "module demo\nfn main(_x: Int) {}",
+            "module demo\nfn main() -> Int { 42 }")) {
+      Files.writeString(file, source);
+      var result = invoke("run", file.toString());
+      assertEquals(Main.EXIT_ERROR, result.exitCode());
+      assertTrue(result.stderr().contains("fn main()"), result.stderr());
+      assertEquals("", result.stdout());
+    }
+  }
+
+  static Stream<List<String>> invalidUsageCases() {
+    return Stream.of(
+        List.of(),
+        List.of("unknown", "demo.tl"),
+        List.of("run"),
+        List.of("run", "demo.tl", "extra"),
+        List.of("run", "--json", "demo.tl"),
+        List.of("check"),
+        List.of("check", "--json"),
+        List.of("check", "--unknown", "demo.tl"),
+        List.of("check", "--json", "--json", "demo.tl"),
+        List.of("check", "a.tl", "b.tl"),
+        List.of("build"),
+        List.of("build", "-o", "out"),
+        List.of("build", "demo.tl", "-o"),
+        List.of("build", "demo.tl", "-o", "a", "-o", "b"),
+        List.of("build", "--json", "demo.tl"),
+        List.of("build", "a.tl", "b.tl"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("invalidUsageCases")
+  void invalidUsageReturnsUsageExitCodeWithoutStackTrace(List<String> args) {
+    RunResult result = invoke(args.toArray(String[]::new));
+
+    assertEquals(Main.EXIT_USAGE, result.exitCode());
+    assertEquals("", result.stdout());
+    assertTrue(result.stderr().contains("error:"));
+    assertTrue(result.stderr().contains("Usage:"));
+    assertFalse(result.stderr().contains("\tat "));
+    assertFalse(result.stderr().contains("Exception"));
+  }
+
+  @Test
+  void missingSourceFileReportsCleanIoError(@TempDir Path tempDir) {
+    String missing = tempDir.resolve("missing.tl").toString();
+
+    for (String[] args :
+        new String[][] {
+          {"check", missing},
+          {"check", "--json", missing},
+          {"build", missing}
+        }) {
+      RunResult result = invoke(args);
+      assertEquals(Main.EXIT_ERROR, result.exitCode());
+      assertEquals("", result.stdout());
+      assertTrue(result.stderr().contains("file not found"));
+      assertFalse(result.stderr().contains("\tat "));
+      assertFalse(result.stderr().contains("Exception"));
+    }
+  }
+
+  @Test
+  void directoryAsSourceReportsCleanIoError(@TempDir Path tempDir) {
+    RunResult result = invoke("check", tempDir.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stdout());
+    assertTrue(result.stderr().contains("directory"));
+    assertFalse(result.stderr().contains("\tat "));
+  }
+
+  @Test
+  void buildIoFailureReportsCleanErrorWithoutStackTrace(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("demo.tl");
+    Path fileBlockingOutDir = tempDir.resolve("not-a-dir");
+    Files.writeString(file, VALID_SOURCE, StandardCharsets.UTF_8);
+    Files.writeString(fileBlockingOutDir, "occupied", StandardCharsets.UTF_8);
+
+    RunResult result = invoke("build", file.toString(), "-o", fileBlockingOutDir.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stdout());
+    assertTrue(result.stderr().contains("error:"));
+    assertFalse(result.stderr().contains("\tat "));
+  }
+}
