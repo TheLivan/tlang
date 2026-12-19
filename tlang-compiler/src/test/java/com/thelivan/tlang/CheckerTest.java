@@ -289,6 +289,66 @@ class CheckerTest {
   }
 
   @Test
+  void checksRecordUpdates() {
+    assertTrue(
+        Tlang.check(
+                "demo.tl",
+                """
+                module demo
+                record Account { id: Str, balance: Int }
+                fn deposit(a: Account, n: Int) -> Account {
+                  a with { balance: a.balance + n }
+                }
+                fn copy(a: Account) -> Account { a with {} }
+                """)
+            .isEmpty());
+    error("fn f(n: Int) -> Int { n with { x: 1 } }", E202_TYPE_MISMATCH, new Span(2, 23, 2, 24));
+    error(
+        "record R { a: Int }\nfn f(r: R) -> R { r with { missing: 1 } }",
+        E101_UNKNOWN_SYMBOL,
+        new Span(3, 28, 3, 35));
+    error(
+        "record R { a: Int }\nfn f(r: R) -> R { r with { a: 1, a: 2 } }",
+        E104_DUPLICATE_DECLARATION,
+        new Span(3, 34, 3, 35));
+    error(
+        "record R { a: Int }\nfn f(r: R) -> R { r with { a: \"bad\" } }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 31, 3, 36));
+  }
+
+  @Test
+  void checksMatchGuardTypesExhaustivenessAndReachability() {
+    error(
+        "fn f(v: Option[Int]) -> Int { match v {\n  Some(n) if n > 0 -> n\n  None -> 0\n} }",
+        E204_NON_EXHAUSTIVE_MATCH,
+        new Span(2, 31, 5, 2));
+    error(
+        "fn f(v: Option[Int]) -> Int { match v {\n  Some(n) if n -> n\n  _ -> 0\n} }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 14, 3, 15));
+    error(
+        "fn f(v: Option[Int]) -> Int { match v {\n  Some(n) -> n\n  Some(m) if m > 0 -> m\n  None -> 0\n} }",
+        E205_UNREACHABLE_ARM,
+        new Span(4, 3, 4, 7));
+    assertTrue(
+        Tlang.check(
+                "demo.tl",
+                """
+                module demo
+                fn f(v: Option[Int]) -> Int {
+                  match v {
+                    Some(n) if n > 10 -> n
+                    Some(n) if n > 0 -> n + 1
+                    Some(_) -> 0
+                    None -> -1
+                  }
+                }
+                """)
+            .isEmpty());
+  }
+
+  @Test
   void pureCannotCallImpure() {
     var d = error("io fn log() {}\nfn f() { log() }", E301_IMPURE_CALL, new Span(3, 10, 3, 15));
     assertEquals(new TextEdit(new Span(3, 1, 3, 3), "io fn"), d.suggestedFixes().getFirst().edit());

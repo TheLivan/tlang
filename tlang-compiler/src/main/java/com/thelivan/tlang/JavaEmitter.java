@@ -29,6 +29,7 @@ import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.ast.Unary;
 import com.thelivan.tlang.ast.UnaryOp;
+import com.thelivan.tlang.ast.Update;
 import com.thelivan.tlang.ast.Variant;
 import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Span;
@@ -402,6 +403,21 @@ final class JavaEmitter {
                 .collect(Collectors.joining(", "));
         yield construct(r, checked.type(r), s.name().value(), args);
       }
+      case Update u -> {
+        String base = expression(u.target());
+        Map<String, String> values = new HashMap<>();
+        for (FieldInit field : u.fields()) {
+          values.put(field.name().value(), expression(field.value()));
+        }
+        if (!(checked.target(u) instanceof Checked.Target.Record(Struct s))) {
+          throw new IllegalStateException("Unexpected update target " + u);
+        }
+        String args =
+            s.fields().stream()
+                .map(p -> values.getOrDefault(p.name().value(), base + "." + id(p.name()) + "()"))
+                .collect(Collectors.joining(", "));
+        yield construct(u, checked.type(u), s.name().value(), args);
+      }
       case Unary u -> {
         String operand = expression(u.expression());
         yield store(
@@ -450,17 +466,37 @@ final class JavaEmitter {
 
   private void assign(String result, Expression body) {
     indent++;
+    emitBranch(result, body);
+    indent--;
+  }
+
+  private boolean emitBranch(String result, Expression body) {
     boolean never = checked.type(body).equals(Type.NEVER);
     if (body instanceof Block b) {
       Emitted emitted = block(b);
-      if (result != null && !emitted.diverged() && !never) {
+      if (emitted.diverged() || never) {
+        return true;
+      }
+      if (result != null) {
         line(b.span(), result + " = " + emitted.value() + ";");
       }
-    } else if (result == null || never) {
-      expression(body);
-    } else {
-      String value = expression(body);
+      return false;
+    }
+    String value = expression(body);
+    if (never) {
+      return true;
+    }
+    if (result != null) {
       line(body.span(), result + " = " + value + ";");
+    }
+    return false;
+  }
+
+  private void emitArmBody(String result, Expression body, String breakLabel) {
+    indent++;
+    boolean diverged = emitBranch(result, body);
+    if (!diverged && breakLabel != null) {
+      line("break " + breakLabel + ";");
     }
     indent--;
   }
@@ -474,6 +510,9 @@ final class JavaEmitter {
       line(m.span(), java(type) + " " + result + ";");
     }
     Type subject = checked.type(m.subject());
+    if (m.arms().stream().anyMatch(arm -> arm.guard().isPresent())) {
+      return guardedMatch(m, subject, result);
+    }
     line(m.span(), "switch (" + expression(m.subject()) + ") {");
     indent++;
     for (Match.Arm arm : m.arms()) {
@@ -487,6 +526,57 @@ final class JavaEmitter {
       line(arm.variant().span(), label + " -> {");
       assign(result, arm.body());
       line("}");
+    }
+    indent--;
+    line("}");
+    return result == null ? "tlang.runtime.Unit.INSTANCE" : result;
+  }
+
+  private String guardedMatch(Match m, Type subject, String result) {
+    String label = "match" + local();
+    String target = expression(m.subject());
+    line(m.span(), label + ": {");
+    indent++;
+    boolean fellThrough = true;
+    for (Match.Arm arm : m.arms()) {
+      String name = arm.variant().value();
+      if (name.equals("_")) {
+        if (arm.guard().isPresent()) {
+          line(arm.variant().span(), "{");
+          indent++;
+          String cond = expression(arm.guard().get());
+          line(arm.guard().get().span(), "if (" + cond + ") {");
+          emitArmBody(result, arm.body(), label);
+          line("}");
+          indent--;
+          line("}");
+        } else {
+          emitArmBody(result, arm.body(), null);
+          fellThrough = false;
+        }
+      } else {
+        String args =
+            arm.bindings().stream()
+                .map(t -> "var " + (t.value().equals("_") ? local() : id(t)))
+                .collect(Collectors.joining(", "));
+        line(
+            arm.variant().span(),
+            "if (" + target + " instanceof " + variant(subject, name) + "(" + args + ")) {");
+        indent++;
+        if (arm.guard().isPresent()) {
+          String cond = expression(arm.guard().get());
+          line(arm.guard().get().span(), "if (" + cond + ") {");
+          emitArmBody(result, arm.body(), label);
+          line("}");
+        } else {
+          emitArmBody(result, arm.body(), label);
+        }
+        indent--;
+        line("}");
+      }
+    }
+    if (fellThrough) {
+      line(m.span(), "throw new java.lang.MatchException(null, null);");
     }
     indent--;
     line("}");

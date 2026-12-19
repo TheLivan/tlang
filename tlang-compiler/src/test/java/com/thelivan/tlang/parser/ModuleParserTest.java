@@ -246,8 +246,33 @@ class ModuleParserTest {
     assertEquals(List.of("r"), qualified.bindings().stream().map(t -> t.value()).toList());
     var rect = match.arms().get(2);
     assertEquals(List.of("w", "_"), rect.bindings().stream().map(t -> t.value()).toList());
+    assertTrue(rect.guard().isEmpty());
     assertInstanceOf(Block.class, rect.body());
     assertEquals("_", match.arms().get(3).variant().value());
+  }
+
+  @Test
+  void parsesMatchArmGuards() {
+    var module =
+        parse(
+            """
+        module m
+        fn f(r: Result[Int, Str]) -> Int {
+          match r {
+            Ok(n) if n > 0 && n < 10 -> n
+            Ok(_) -> 0
+            _ if true -> -1
+            _ -> -2
+          }
+        }
+        """);
+    var body = only(Declaration.Function.class, module.declarations()).body();
+    var match = assertInstanceOf(Match.class, only(Match.class, body.items()));
+    assertEquals(4, match.arms().size());
+    assertTrue(match.arms().get(0).guard().isPresent());
+    assertTrue(match.arms().get(1).guard().isEmpty());
+    assertTrue(match.arms().get(2).guard().isPresent());
+    assertTrue(match.arms().get(3).guard().isEmpty());
   }
 
   @Test

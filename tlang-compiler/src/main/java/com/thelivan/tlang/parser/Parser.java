@@ -1255,17 +1255,22 @@ public final class Parser {
         expect(")");
       }
     }
+    Optional<Expression> guard = Optional.empty();
+    if (current.kind() == TokenKind.IF) {
+      advance();
+      guard = Optional.of(parseExpression());
+    }
     if (current.kind() != TokenKind.ARROW) {
       if (reported == errors) {
         expect("->");
       }
-      return new Match.Arm(variant, bindings, new ErrorExpression(current.span()));
+      return new Match.Arm(variant, bindings, guard, new ErrorExpression(current.span()));
     }
     advance();
-    return new Match.Arm(variant, bindings, parseExpression());
+    return new Match.Arm(variant, bindings, guard, parseExpression());
   }
 
   private Match.Arm failedArm(Token variant) {
-    return new Match.Arm(variant, List.of(), new ErrorExpression(current.span()));
+    return new Match.Arm(variant, List.of(), Optional.empty(), new ErrorExpression(current.span()));
   }
 }

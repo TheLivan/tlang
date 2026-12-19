@@ -54,6 +54,7 @@ import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.ast.Unary;
 import com.thelivan.tlang.ast.UnaryOp;
+import com.thelivan.tlang.ast.Update;
 import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.ErrorCode;
@@ -246,6 +247,7 @@ final class Checker {
                             m.name(), fields.stream().map(p -> p.name().value()).toList()));
           }
           case RecordLiteral record -> record(record);
+          case Update update -> update(update);
           case Propagate p -> propagate(p);
           case Match m -> match(m, expected);
           case Conditional c -> {
@@ -660,6 +662,40 @@ final class Checker {
     return new Type(name);
   }
 
+  private Type update(Update update) {
+    Type target = check(update.target(), UNKNOWN);
+    if (target.equals(UNKNOWN)) {
+      update.fields().forEach(field -> check(field.value(), UNKNOWN));
+      return UNKNOWN;
+    }
+    if (!(symbols.declarations.get(target.name()) instanceof Struct s)) {
+      problems.error(
+          E202_TYPE_MISMATCH, update.target().span(), "Expected a record, found " + target);
+      update.fields().forEach(field -> check(field.value(), UNKNOWN));
+      return UNKNOWN;
+    }
+    Map<String, Type> fields = new LinkedHashMap<>();
+    for (Parameter param : s.fields()) {
+      fields.put(param.name().value(), Type.from(param.type()));
+    }
+    var seen = new HashSet<String>();
+    for (FieldInit field : update.fields()) {
+      String name = field.name().value();
+      if (!fields.containsKey(name)) {
+        problems.unknown(field.name(), fields.keySet());
+        check(field.value(), UNKNOWN);
+      } else if (!seen.add(name)) {
+        problems.error(
+            E104_DUPLICATE_DECLARATION, field.name().span(), "Duplicate field '" + name + "'");
+        check(field.value(), fields.get(name));
+      } else {
+        check(field.value(), fields.get(name));
+      }
+    }
+    targets.put(update, new Checked.Target.Record(s));
+    return target;
+  }
+
   private Type propagate(Propagate p) {
     Type operand = check(p.operand(), UNKNOWN);
     Type result = Type.from(function.result());
@@ -700,12 +736,17 @@ final class Checker {
         problems.unknown(arm.variant(), variants.keySet());
         continue;
       }
-      if (remaining.isEmpty() || !wildcard && !remaining.remove(name)) {
+      boolean guarded = arm.guard().isPresent();
+      if (remaining.isEmpty() || !wildcard && !remaining.contains(name)) {
         problems.error(E205_UNREACHABLE_ARM, arm.variant().span(), "Unreachable match arm");
         continue;
       }
-      if (wildcard) {
-        remaining.clear();
+      if (!guarded) {
+        if (wildcard) {
+          remaining.clear();
+        } else {
+          remaining.remove(name);
+        }
       }
       var params = variants.getOrDefault(name, List.of());
       var outer = new HashSet<>(locals.keySet());
@@ -713,6 +754,9 @@ final class Checker {
         for (int i = 0; i < params.size(); i++) {
           bind(arm.bindings().get(i), params.get(i), false);
         }
+      }
+      if (guarded) {
+        check(arm.guard().get(), BOOL);
       }
       sawArm = true;
       Type body = check(arm.body(), result);

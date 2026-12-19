@@ -229,6 +229,64 @@ class BuildTest {
   }
 
   @Test
+  void recordUpdatesAndGuardedMatchesExecuteCorrectly() throws Exception {
+    String source =
+        """
+        module demo
+        pub record Account { id: Str, balance: Int }
+        enum Cache {
+          Empty
+          One(first: Str)
+          Two(recent: Str, older: Str)
+        }
+        record Step { cache: Cache, count: Int }
+        pub fn update(a: Account, delta: Int) -> Account {
+          a with { balance: a.balance + delta }
+        }
+        pub fn classify(r: Result[Int, Str]) -> Int {
+          match r {
+            Ok(n) if n >= 1 && n <= 10 -> n
+            Ok(_) -> { return -1 }
+            _ if false -> 99
+            Err(_) -> 0
+          }
+        }
+        pub fn misses(keys: List[Str]) -> Int {
+          var state = Step { cache: Cache.Empty, count: 0 }
+          for key in keys {
+            state = match state.cache {
+              Cache.Empty -> Step { cache: Cache.One(key), count: state.count + 1 }
+              Cache.One(first) if key == first -> state
+              Cache.One(first) -> Step { cache: Cache.Two(key, first), count: state.count + 1 }
+              Cache.Two(recent, _) if key == recent -> state
+              Cache.Two(recent, older) if key == older -> state with { cache: Cache.Two(older, recent) }
+              Cache.Two(recent, _) -> Step { cache: Cache.Two(key, recent), count: state.count + 1 }
+            }
+          }
+          state.count
+        }
+        """;
+    var diagnostics = Tlang.build("demo.tl", source, output);
+    assertTrue(diagnostics.isEmpty(), diagnostics.toString());
+    try (var loader = loader()) {
+      var demo = loader.loadClass("demo");
+      var accountClass = loader.loadClass("demo$Account");
+      var account = accountClass.getConstructor(String.class, long.class).newInstance("a", 100L);
+      var updated = demo.getMethod("update", accountClass, long.class).invoke(null, account, 50L);
+      assertEquals(
+          accountClass.getConstructor(String.class, long.class).newInstance("a", 150L), updated);
+      var classify = demo.getMethod("classify", Result.class);
+      assertEquals(5L, classify.invoke(null, new Result.Ok<>(5L)));
+      assertEquals(-1L, classify.invoke(null, new Result.Ok<>(50L)));
+      assertEquals(0L, classify.invoke(null, new Result.Err<>("x")));
+      assertEquals(
+          3L,
+          demo.getMethod("misses", TList.class)
+              .invoke(null, new TList<>(List.of("a", "b", "a", "c", "a"))));
+    }
+  }
+
+  @Test
   void todoInSuggestedArmIsAllowedOnlyDuringCheck() throws IOException {
     String source = "module demo\nfn f(v: Option[Int]) -> Int { match v { None -> 0 } }";
     var edit = Tlang.check("demo.tl", source).getFirst().suggestedFixes().getFirst().edit();
