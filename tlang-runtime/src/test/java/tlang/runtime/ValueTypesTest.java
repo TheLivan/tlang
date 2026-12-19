@@ -4,7 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class ValueTypesTest {
@@ -37,6 +42,59 @@ class ValueTypesTest {
     assertThrows(NullPointerException.class, () -> new Option.Some<String>(null));
     assertThrows(NullPointerException.class, () -> new Result.Ok<String, String>(null));
     assertThrows(NullPointerException.class, () -> new Result.Err<String, String>(null));
+  }
+
+  @Test
+  void mapTakesAnImmutableOrderedSnapshotAndRejectsNulls() {
+    var original = new LinkedHashMap<String, Long>();
+    original.put("b", 2L);
+    original.put("a", 1L);
+    var map = new TMap<>(original);
+    original.clear();
+    assertEquals(List.of("b", "a"), List.copyOf(map.entries().keySet()));
+    assertEquals(new TMap<>(Map.of("a", 1L, "b", 2L)), map);
+    assertThrows(UnsupportedOperationException.class, () -> map.entries().put("c", 3L));
+    assertThrows(NullPointerException.class, () -> new TMap<String, Long>(null));
+
+    var withNullKey = new HashMap<Object, Long>();
+    withNullKey.put(null, 1L);
+    assertThrows(NullPointerException.class, () -> new TMap<>(withNullKey));
+    var withNullValue = new HashMap<Object, Long>();
+    withNullValue.put("a", null);
+    assertThrows(NullPointerException.class, () -> new TMap<>(withNullValue));
+  }
+
+  @Test
+  void showsMaps() {
+    var ordered = new LinkedHashMap<String, Object>();
+    ordered.put("b", new Option.Some<>(1L));
+    ordered.put("a", 2L);
+    var map = new TMap<>(ordered);
+    assertEquals("#{b: Some(1), a: 2}", map.toString());
+    assertEquals("#{b: Some(1), a: 2}", TRuntime.show(map));
+    assertEquals("#{}", new TMap<String, Long>(Map.of()).toString());
+  }
+
+  @Test
+  void setTakesAnImmutableSnapshotAndRejectsNulls() {
+    var original = new LinkedHashSet<>(List.of("b", "a", "b"));
+    var set = new TSet<>(original);
+    original.clear();
+    assertEquals(List.of("b", "a"), List.copyOf(set.values()));
+    assertEquals(new TSet<>(Set.of("a", "b")), set);
+    assertThrows(UnsupportedOperationException.class, () -> set.values().add("c"));
+    assertThrows(NullPointerException.class, () -> new TSet<String>(null));
+    var withNull = new LinkedHashSet<String>();
+    withNull.add(null);
+    assertThrows(NullPointerException.class, () -> new TSet<>(withNull));
+  }
+
+  @Test
+  void showsSets() {
+    var set = new TSet<Object>(new LinkedHashSet<Object>(List.of("b", new Option.Some<>(1L))));
+    assertEquals("Set[b, Some(1)]", set.toString());
+    assertEquals("Set[b, Some(1)]", TRuntime.show(set));
+    assertEquals("Set[]", new TSet<Object>(Set.of()).toString());
   }
 
   @Test
