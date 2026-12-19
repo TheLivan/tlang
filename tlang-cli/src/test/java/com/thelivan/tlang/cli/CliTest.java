@@ -252,6 +252,29 @@ class CliTest {
   }
 
   @Test
+  void interpolatesExpressionsOnceInOrder(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("hello.tl");
+    Files.writeString(
+        file,
+        """
+        module hello
+        import std.io
+        io fn log(s: Str) -> Str {
+          io.println(s)
+          s
+        }
+        pub io fn main() {
+          let n = 1
+          io.println("\\$${n}${n + 1} ${true} ${"inner=${n}"}")
+          io.println("${log("a")}${log("b")}")
+        }
+        """);
+    RunResult result = invoke("run", file.toString());
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals(List.of("$12 true inner=1", "a", "b", "ab"), result.stdout().lines().toList());
+  }
+
+  @Test
   void runsPrivateMainInQualifiedModule(@TempDir Path dir) throws IOException {
     Path file = dir.resolve("hello world.tl");
     Files.writeString(

@@ -12,6 +12,7 @@ import com.thelivan.tlang.ast.Declaration.Struct;
 import com.thelivan.tlang.ast.Declaration.Sum;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
+import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Member;
@@ -30,6 +31,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.stream.Collectors;
 import javax.lang.model.SourceVersion;
 
@@ -243,6 +245,19 @@ final class JavaEmitter {
             case STRING -> stringLiteral(l.token().value());
             default -> l.token().value();
           };
+      case InterpolatedString string -> {
+        var parts = new StringJoiner(" + ");
+        for (var part : string.parts()) {
+          parts.add(
+              switch (part) {
+                case InterpolatedString.Text text ->
+                    "\"" + stringLiteral(text.token().value()) + "\"";
+                case InterpolatedString.Embedded embedded ->
+                    "tlang.runtime.TRuntime.show(" + expression(embedded.expression()) + ")";
+              });
+        }
+        yield store(string, parts.toString());
+      }
       case Name n when n.identifier().value().equals("None") -> construct(expr, "None", "");
       case Name n -> id(n.identifier());
       case Member m

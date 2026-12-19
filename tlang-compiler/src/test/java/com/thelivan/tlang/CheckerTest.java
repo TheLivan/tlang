@@ -13,6 +13,7 @@ import static com.thelivan.tlang.diag.ErrorCode.E204_NON_EXHAUSTIVE_MATCH;
 import static com.thelivan.tlang.diag.ErrorCode.E205_UNREACHABLE_ARM;
 import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
+import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -25,6 +26,38 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class CheckerTest {
+  @Test
+  void checksNamesAndEffectsInInterpolations() {
+    error("fn f() -> Str { \"${missing}\" }", E101_UNKNOWN_SYMBOL, new Span(2, 20, 2, 27));
+    error(
+        "fn f() -> Str { \"${read()}\" }\nio fn read() -> Int { 1 }",
+        E301_IMPURE_CALL,
+        new Span(2, 20, 2, 26));
+  }
+
+  @Test
+  void suggestsInterpolationForImplicitConcatenation() {
+    var d =
+        error(
+            "fn f(n: Int) -> Str { \"Total: \" + n }",
+            E209_IMPLICIT_STR_CONCAT,
+            new Span(2, 35, 2, 36));
+    assertEquals("Str", d.expected());
+    assertEquals("Int", d.found());
+    assertEquals(
+        new TextEdit(new Span(2, 23, 2, 36), "\"Total: ${n}\""),
+        d.suggestedFixes().getFirst().edit());
+  }
+
+  @Test
+  void interpolationFixPreservesCommentsAndUnicodeColumns() {
+    var d =
+        Tlang.check("demo.tl", "module demo\r\nfn f() -> Str { \"🌍\" /* note */ + (1 +\r\n2) }")
+            .getFirst();
+    assertEquals(E209_IMPLICIT_STR_CONCAT, d.code());
+    assertEquals(new TextEdit(d.span(), "\"${(1 +\n2)}\""), d.suggestedFixes().getFirst().edit());
+  }
+
   private static Diagnostic error(String source, ErrorCode code, Span span) {
     var diagnostics = Tlang.check("demo.tl", "module demo\n" + source + "\n");
     assertEquals(1, diagnostics.size(), diagnostics.toString());

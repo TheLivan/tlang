@@ -20,6 +20,7 @@ import static com.thelivan.tlang.diag.ErrorCode.E204_NON_EXHAUSTIVE_MATCH;
 import static com.thelivan.tlang.diag.ErrorCode.E205_UNREACHABLE_ARM;
 import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
+import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 
 import com.thelivan.tlang.ast.Binary;
@@ -34,6 +35,7 @@ import com.thelivan.tlang.ast.Declaration.Struct;
 import com.thelivan.tlang.ast.Declaration.Sum;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
+import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Member;
@@ -144,6 +146,14 @@ final class Checker {
             yield UNIT;
           }
           case Literal literal -> literal(literal);
+          case InterpolatedString string -> {
+            for (var part : string.parts()) {
+              if (part instanceof InterpolatedString.Embedded embedded) {
+                check(embedded.expression(), UNKNOWN);
+              }
+            }
+            yield STR;
+          }
           case Name n when n.identifier().value().equals("None") ->
               construct(n, List.of(), expected);
           case Name n -> {
@@ -269,6 +279,20 @@ final class Checker {
 
   private Type binary(Binary b) {
     Type left = check(b.left(), UNKNOWN);
+    if (left.equals(STR) && b.operation() == BinaryOp.ADD) {
+      Type right = check(b.right(), UNKNOWN);
+      if (!right.equals(UNKNOWN) && !right.equals(STR)) {
+        problems.report(
+            E209_IMPLICIT_STR_CONCAT,
+            b.right().span(),
+            "Use interpolation to append " + right + " to Str",
+            "Str",
+            right.toString(),
+            List.of(),
+            new SuggestedFix("Use string interpolation", interpolationFix(b)));
+      }
+      return STR;
+    }
     check(b.right(), left);
     return switch (b.operation()) {
       case EQUAL, NOT_EQUAL -> BOOL;
@@ -277,7 +301,7 @@ final class Checker {
         yield BOOL;
       }
       default -> {
-        if (!left.equals(FLOAT) && !(left.equals(STR) && b.operation() == BinaryOp.ADD)) {
+        if (!left.equals(FLOAT)) {
           problems.mismatch(b.left().span(), INT, left);
         }
         yield switch (b.operation()) {
@@ -286,6 +310,19 @@ final class Checker {
         };
       }
     };
+  }
+
+  private TextEdit interpolationFix(Binary b) {
+    String right = problems.text(b.right().span());
+    String value = "${" + right + "}\"";
+    if (b.left() instanceof Literal literal) {
+      String prefix = literal.token().value();
+      String source = problems.text(b.span());
+      if (source.substring(prefix.length(), source.length() - right.length()).strip().equals("+")) {
+        return new TextEdit(b.span(), prefix.substring(0, prefix.length() - 1) + value);
+      }
+    }
+    return new TextEdit(b.right().span(), "\"" + value);
   }
 
   private Type call(Call call, Type expected) {

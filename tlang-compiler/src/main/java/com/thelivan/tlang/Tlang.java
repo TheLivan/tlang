@@ -68,7 +68,7 @@ public final class Tlang {
   private static Analysis analyze(String file, String source, boolean build) {
     var bag = new DiagnosticBag();
     SourceModule module = Parser.parseModule(file, source, bag);
-    var problems = new Problems(file, bag);
+    var problems = new Problems(file, source, bag);
     var symbols = new Symbols(module, problems);
     Map<Expression, Type> types =
         bag.hasErrors() ? Map.of() : new Checker(symbols, problems, build).check(module);

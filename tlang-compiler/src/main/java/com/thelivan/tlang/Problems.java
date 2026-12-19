@@ -15,7 +15,20 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 
-record Problems(String file, DiagnosticBag bag) {
+record Problems(String file, String source, DiagnosticBag bag) {
+  String text(Span span) {
+    var lines =
+        source
+            .lines()
+            .skip(span.startLine() - 1L)
+            .limit(span.endLine() - span.startLine() + 1L)
+            .toList();
+    int start = lines.getFirst().offsetByCodePoints(0, span.startCol() - 1);
+    int end = lines.getLast().offsetByCodePoints(0, span.endCol() - 1);
+    String text = String.join("\n", lines);
+    return text.substring(start, text.length() - lines.getLast().length() + end);
+  }
+
   void error(ErrorCode code, Span span, String message) {
     report(code, span, message, "", "", List.of());
   }

@@ -6,6 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 
 class ValueTypesTest {
+  @Test
+  void showsNestedValues() {
+    assertEquals("Unit", TRuntime.show(Unit.INSTANCE));
+    assertEquals("Some(Ok(3))", TRuntime.show(new Option.Some<>(new Result.Ok<>(3L))));
+    assertEquals("Err(None)", TRuntime.show(new Result.Err<>(new Option.None<>())));
+  }
 
   @Test
   void rejectsNullsAtBoundary() {
