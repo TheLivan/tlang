@@ -375,10 +375,11 @@ class CliTest {
           io.println("Привет, мир!")
         }
         """);
-    var result = invoke("run", file.toString(), "--", "--help", "@literal", "a b");
+    var result = invoke("run", file.toString(), "--", "--help", "--", "@literal", "a b");
     assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
     assertEquals("Привет, мир!" + System.lineSeparator(), result.stdout());
     assertEquals("", result.stderr());
+    assertEquals(Main.EXIT_OK, invoke("run", file.toString(), "--").exitCode());
     try (var files = Files.list(dir)) {
       assertEquals(List.of(file), files.toList());
     }
@@ -422,6 +423,8 @@ class CliTest {
         List.of("unknown", "demo.tl"),
         List.of("run"),
         List.of("run", "demo.tl", "extra"),
+        List.of("run", "demo.tl", "extra", "--", "a"),
+        List.of("run", "--", "demo.tl", "extra"),
         List.of("run", "--json", "demo.tl"),
         List.of("check"),
         List.of("check", "--json"),

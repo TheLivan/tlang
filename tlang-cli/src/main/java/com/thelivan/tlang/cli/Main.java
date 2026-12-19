@@ -112,11 +112,14 @@ public final class Main {
               description = "Program arguments after --.")
           List<String> args)
       throws IOException {
-    if (args != null
-        && !args.isEmpty()
-        && spec.commandLine().getParseResult().originalArgs().indexOf("--") != 2) {
-      throw new CommandLine.ParameterException(
-          spec.commandLine(), "Place program arguments after --");
+    if (args != null && !args.isEmpty()) {
+      var sub = spec.commandLine().getParseResult().subcommand();
+      var subArgs = sub.originalArgs();
+      int separator = subArgs.indexOf("--");
+      if (separator <= 0 || !subArgs.subList(separator + 1, subArgs.size()).equals(args)) {
+        throw new CommandLine.ParameterException(
+            sub.commandSpec().commandLine(), "Place program arguments after --");
+      }
     }
     String source = read(file);
     Path output = Files.createTempDirectory("tlang-run-");
