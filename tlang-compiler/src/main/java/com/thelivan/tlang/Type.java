@@ -2,9 +2,10 @@ package com.thelivan.tlang;
 
 import com.thelivan.tlang.ast.TypeRef;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
-record Type(String name, List<Type> arguments) {
+record Type(String module, String name, List<Type> arguments) {
   static final Type INT = new Type("Int");
   static final Type FLOAT = new Type("Float");
   static final Type BOOL = new Type("Bool");
@@ -14,10 +15,16 @@ record Type(String name, List<Type> arguments) {
   static final Type NEVER = new Type("<never>");
 
   Type(String name) {
-    this(name, List.of());
+    this("", name, List.of());
+  }
+
+  Type(String name, List<Type> arguments) {
+    this("", name, arguments);
   }
 
   Type {
+    Objects.requireNonNull(module);
+    Objects.requireNonNull(name);
     arguments = List.copyOf(arguments);
   }
 

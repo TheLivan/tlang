@@ -478,7 +478,77 @@ class CliTest {
     assertEquals(Main.EXIT_ERROR, result.exitCode());
     assertEquals("", result.stdout());
     assertTrue(result.stderr().contains("directory"));
+    assertTrue(result.stderr().contains("no .tl"));
     assertFalse(result.stderr().contains("\tat "));
+  }
+
+  private static void writeModule(Path root, String relative, String source) throws IOException {
+    Path file = root.resolve(relative);
+    Files.createDirectories(file.getParent());
+    Files.writeString(file, source, StandardCharsets.UTF_8);
+  }
+
+  private static void writeMultiModuleProject(Path root) throws IOException {
+    writeModule(
+        root,
+        "app/tax.tl",
+        """
+        module app.tax
+        pub let RATE: Int = 20
+        pub fn calcVat(amount: Int) -> Int { amount * RATE / 100 }
+        """);
+    writeModule(
+        root,
+        "app/main.tl",
+        """
+        module app.main
+        import std.io
+        import app.tax
+        import app.tax.{calcVat}
+        io fn main() {
+          io.println("${calcVat(100)} ${tax.RATE}")
+        }
+        """);
+  }
+
+  @Test
+  void checkJsonOnMultiModuleDirectory(@TempDir Path dir) throws IOException {
+    writeMultiModuleProject(dir);
+
+    RunResult result = invoke("check", "--json", dir.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals("", result.stderr());
+    JsonObject root = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertTrue(root.get("ok").getAsBoolean());
+    assertEquals(0, root.getAsJsonArray("diagnostics").size());
+  }
+
+  @Test
+  void buildDirectoryWritesAllModules(@TempDir Path dir) throws IOException {
+    writeMultiModuleProject(dir);
+    Path outDir = dir.resolve("out");
+
+    RunResult result = invoke("build", dir.toString(), "-o", outDir.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals("", result.stderr());
+    assertTrue(Files.isRegularFile(outDir.resolve("sources/app/tax.java")));
+    assertTrue(Files.isRegularFile(outDir.resolve("sources/app/tax.java.map.tsv")));
+    assertTrue(Files.isRegularFile(outDir.resolve("sources/app/main.java")));
+    assertTrue(Files.isRegularFile(outDir.resolve("sources/app/main.java.map.tsv")));
+    assertTrue(Files.isRegularFile(outDir.resolve("app/tax.class")));
+    assertTrue(Files.isRegularFile(outDir.resolve("app/main.class")));
+  }
+
+  @Test
+  void runMultiModuleDirectory(@TempDir Path dir) throws IOException {
+    writeMultiModuleProject(dir);
+
+    RunResult result = invoke("run", dir.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals("20 20" + System.lineSeparator(), result.stdout());
   }
 
   @Test

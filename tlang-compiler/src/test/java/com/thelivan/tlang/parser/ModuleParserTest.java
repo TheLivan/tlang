@@ -13,6 +13,7 @@ import com.thelivan.tlang.ast.Call;
 import com.thelivan.tlang.ast.Conditional;
 import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.ForLoop;
+import com.thelivan.tlang.ast.ImportDecl;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Name;
@@ -45,8 +46,10 @@ class ModuleParserTest {
     var module = parse("module app.main\nimport std.io\nimport std.math\n");
     assertEquals("app.main", module.name());
     assertEquals(
-        List.of("std.io", "std.math"), module.imports().stream().map(t -> t.value()).toList());
+        List.of("std.io", "std.math"),
+        module.imports().stream().map(i -> i.module().value()).toList());
     assertEquals(new Span(2, 8, 2, 14), module.imports().getFirst().span());
+    assertEquals(new Span(1, 8, 1, 16), module.nameSpan());
     assertTrue(module.declarations().isEmpty());
   }
 
@@ -328,10 +331,78 @@ class ModuleParserTest {
   }
 
   @Test
+  void parsesQualifiedAndDirectImports() {
+    var module =
+        parse(
+            """
+            module app.main
+            import app.tax
+            import app.tax.{calcVat, Rate,}
+            import std.str.{trim}
+            """);
+    assertEquals(3, module.imports().size());
+    var qualified = module.imports().get(0);
+    assertTrue(qualified.qualified());
+    assertEquals("app.tax", qualified.module().value());
+    assertEquals("tax", qualified.alias());
+    assertEquals(new Span(2, 8, 2, 15), qualified.span());
+    var direct = module.imports().get(1);
+    assertFalse(direct.qualified());
+    assertEquals("app.tax", direct.module().value());
+    assertEquals(List.of("calcVat", "Rate"), direct.names().stream().map(t -> t.value()).toList());
+    assertEquals(new Span(3, 8, 3, 32), direct.span());
+    assertEquals("std.str", module.imports().get(2).module().value());
+  }
+
+  @Test
+  void parsesConstantsAndQualifiedTypes() {
+    var module =
+        parse(
+            """
+            module app.main
+            pub let MAX_ITEMS: Int = 100
+            let rate: tax.Rate = x
+            let total: List[tax.Rate] = []
+            """);
+    var max = assertInstanceOf(Declaration.Const.class, module.declarations().get(0));
+    assertTrue(max.exported());
+    assertEquals("MAX_ITEMS", max.name().value());
+    assertEquals("Int", max.type().name().value());
+    assertEquals(new Span(2, 1, 2, 29), max.span());
+    var rate = assertInstanceOf(Declaration.Const.class, module.declarations().get(1));
+    assertEquals("tax", rate.type().qualifier().orElseThrow().value());
+    assertEquals("Rate", rate.type().name().value());
+    var list = assertInstanceOf(Declaration.Const.class, module.declarations().get(2));
+    assertEquals("List", list.type().name().value());
+    assertEquals("tax", list.type().arguments().getFirst().qualifier().orElseThrow().value());
+  }
+
+  @Test
+  void recordsFullDeclarationSpans() {
+    var module =
+        parse(
+            """
+            module m
+            pub record Item { name: Str }
+            enum Color { Red }
+            pub fn area(w: Float) -> Float {
+              w
+            }
+            """);
+    assertEquals(new Span(2, 1, 2, 30), module.declarations().get(0).span());
+    assertEquals(new Span(3, 1, 3, 19), module.declarations().get(1).span());
+    assertEquals(new Span(4, 1, 6, 2), module.declarations().get(2).span());
+  }
+
+  @Test
   void copiesCollectionsDefensively() {
-    var names = new java.util.ArrayList<com.thelivan.tlang.lexer.Token>();
-    var module = new SourceModule("m", names, List.of());
-    names.add(new com.thelivan.tlang.lexer.Token(TokenKind.IDENT, "x", new Span(1, 1, 1, 2)));
+    var imports = new java.util.ArrayList<ImportDecl>();
+    var module = new SourceModule("m", new Span(1, 1, 1, 1), imports, List.of());
+    imports.add(
+        new ImportDecl(
+            new com.thelivan.tlang.lexer.Token(TokenKind.IDENT, "std.io", new Span(1, 1, 1, 7)),
+            List.of(),
+            new Span(1, 1, 1, 7)));
     assertTrue(module.imports().isEmpty());
   }
 

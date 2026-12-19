@@ -12,6 +12,7 @@ import com.thelivan.tlang.ast.ErrorExpression;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.ForLoop;
+import com.thelivan.tlang.ast.ImportDecl;
 import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
@@ -634,14 +635,14 @@ public final class Parser {
   // ---- Module syntax: file = "module" path { import } { declaration } ----
 
   private SourceModule parseFile() {
-    var imports = new ArrayList<Token>();
+    var imports = new ArrayList<ImportDecl>();
     var declarations = new ArrayList<Declaration>();
-    String name = "";
     skipLineBreaks();
     int errors = reported;
+    Token module = new Token(TokenKind.IDENT, "", current.span());
     if (current.kind() == TokenKind.MODULE) {
       advance();
-      name = modulePath().map(Token::value).orElse("");
+      module = modulePath().orElse(new Token(TokenKind.IDENT, "", current.span()));
       endOfDeclaration(errors);
     } else {
       expect("module");
@@ -656,7 +657,7 @@ public final class Parser {
       errors = reported;
       if (importing && current.kind() == TokenKind.IMPORT) {
         advance();
-        modulePath().ifPresent(imports::add);
+        importDecl().ifPresent(imports::add);
       } else {
         importing = false;
         declaration().ifPresent(declarations::add);
@@ -666,7 +667,54 @@ public final class Parser {
         advance();
       }
     }
-    return new SourceModule(name, imports, declarations);
+    return new SourceModule(module.value(), module.span(), imports, declarations);
+  }
+
+  private Optional<ImportDecl> importDecl() {
+    if (!startsModulePart()) {
+      expect("module path");
+      return Optional.empty();
+    }
+    Token first = advance();
+    var path = new StringBuilder(first.value());
+    Span span = first.span();
+    while (current.kind() == TokenKind.DOT) {
+      advance();
+      if (current.kind() == TokenKind.LEFT_BRACE) {
+        Token module = new Token(TokenKind.IDENT, path.toString(), span);
+        advance();
+        var names = new ArrayList<Token>();
+        while (current.kind() == TokenKind.IDENT || current.kind() == TokenKind.TYPE_IDENT) {
+          names.add(advance());
+          if (current.kind() != TokenKind.COMMA) {
+            break;
+          }
+          advance();
+          if (current.kind() == TokenKind.RIGHT_BRACE) {
+            break;
+          }
+        }
+        if (names.isEmpty()) {
+          expect("name");
+          return Optional.empty();
+        }
+        if (current.kind() != TokenKind.RIGHT_BRACE) {
+          expect("}");
+          return Optional.empty();
+        }
+        Span full = span.through(advance().span());
+        return Optional.of(new ImportDecl(module, names, full));
+      }
+      if (!startsModulePart()) {
+        expect("name");
+        return Optional.empty();
+      }
+      Token part = advance();
+      path.append('.').append(part.value());
+      span = span.through(part.span());
+    }
+    Token module = new Token(TokenKind.IDENT, path.toString(), span);
+    return Optional.of(new ImportDecl(module, List.of(), span));
   }
 
   private void endOfDeclaration(int errorsBefore) {
@@ -691,7 +739,7 @@ public final class Parser {
 
   private boolean startsDeclaration() {
     return switch (current.kind()) {
-      case PUB, RECORD, ENUM, FN -> true;
+      case PUB, RECORD, ENUM, FN, LET -> true;
       case IO -> current.span().startCol() == 1;
       default -> false;
     };
@@ -724,21 +772,23 @@ public final class Parser {
   }
 
   private Optional<Declaration> declaration() {
+    Span start = current.span();
     boolean exported = current.kind() == TokenKind.PUB;
     if (exported) {
       advance();
     }
     return switch (current.kind()) {
-      case RECORD -> record(exported);
-      case ENUM -> enumeration(exported);
-      case FN -> function(exported, false);
+      case RECORD -> record(exported, start);
+      case ENUM -> enumeration(exported, start);
+      case FN -> function(exported, false, start);
+      case LET -> constant(exported, start);
       case IO -> {
         advance();
         if (current.kind() != TokenKind.FN) {
           expect("fn");
           yield Optional.empty();
         }
-        yield function(exported, true);
+        yield function(exported, true, start);
       }
       default -> {
         expect("declaration");
@@ -747,31 +797,34 @@ public final class Parser {
     };
   }
 
-  private Optional<Declaration> record(boolean exported) {
+  private Optional<Declaration> record(boolean exported, Span start) {
     advance();
     Optional<Token> name = typeName();
     if (name.isEmpty() || !openBrace()) {
       return Optional.empty();
     }
-    return Optional.of(
-        new Declaration.Struct(exported, name.get(), fieldList(TokenKind.RIGHT_BRACE)));
+    List<Parameter> fields = fieldList(TokenKind.RIGHT_BRACE);
+    Span span = start.through(previous.span());
+    return Optional.of(new Declaration.Struct(exported, name.get(), fields, span));
   }
 
-  private Optional<Declaration> enumeration(boolean exported) {
+  private Optional<Declaration> enumeration(boolean exported, Span start) {
     advance();
     Optional<Token> name = typeName();
     if (name.isEmpty() || !openBrace()) {
       return Optional.empty();
     }
     var variants = new ArrayList<Variant>();
+    Span end = name.get().span();
     while (true) {
       skipLineBreaks();
       if (current.kind() == TokenKind.RIGHT_BRACE) {
-        advance();
+        end = advance().span();
         break;
       }
       if (current.kind() == TokenKind.EOF) {
         expect("}");
+        end = current.span();
         break;
       }
       int before = consumed;
@@ -782,7 +835,30 @@ public final class Parser {
         advance();
       }
     }
-    return Optional.of(new Declaration.Sum(exported, name.get(), variants));
+    return Optional.of(new Declaration.Sum(exported, name.get(), variants, start.through(end)));
+  }
+
+  private Optional<Declaration> constant(boolean exported, Span start) {
+    advance();
+    if (current.kind() != TokenKind.IDENT && current.kind() != TokenKind.TYPE_IDENT) {
+      expect("constant name");
+      return Optional.empty();
+    }
+    Token name = advance();
+    if (current.kind() != TokenKind.COLON) {
+      expect(":");
+      return Optional.empty();
+    }
+    advance();
+    TypeRef type = typeRef();
+    if (current.kind() != TokenKind.EQUAL) {
+      expect("=");
+      return Optional.empty();
+    }
+    advance();
+    Expression value = parseExpression();
+    return Optional.of(
+        new Declaration.Const(exported, name, type, value, start.through(value.span())));
   }
 
   private Variant variant() {
@@ -802,7 +878,7 @@ public final class Parser {
     return new Variant(name, List.of());
   }
 
-  private Optional<Declaration> function(boolean exported, boolean io) {
+  private Optional<Declaration> function(boolean exported, boolean io, Span start) {
     Token keyword = advance();
     if (current.kind() != TokenKind.IDENT) {
       expect("function name");
@@ -833,8 +909,10 @@ public final class Parser {
       expect("{");
       return Optional.empty();
     }
+    Block body = block();
     return Optional.of(
-        new Declaration.Function(exported, name, keyword, io, parameters, result, block()));
+        new Declaration.Function(
+            exported, name, keyword, io, parameters, result, body, start.through(body.span())));
   }
 
   private Optional<Token> typeName() {
@@ -904,17 +982,35 @@ public final class Parser {
   }
 
   private TypeRef typeRef() {
+    if (current.kind() == TokenKind.IDENT) {
+      Token qualifier = advance();
+      if (current.kind() != TokenKind.DOT) {
+        expect(".");
+        return errorType();
+      }
+      advance();
+      if (current.kind() != TokenKind.TYPE_IDENT) {
+        expect("type");
+        return errorType();
+      }
+      Token name = advance();
+      return typeRefTail(Optional.of(qualifier), name);
+    }
     if (current.kind() != TokenKind.TYPE_IDENT) {
       expect("type");
       return errorType();
     }
     Token name = advance();
+    return typeRefTail(Optional.empty(), name);
+  }
+
+  private TypeRef typeRefTail(Optional<Token> qualifier, Token name) {
     if (current.kind() != TokenKind.LEFT_BRACKET) {
-      return new TypeRef(name, List.of());
+      return new TypeRef(qualifier, name, List.of());
     }
     if (depth >= MAX_DEPTH) {
       abort();
-      return new TypeRef(name, List.of());
+      return new TypeRef(qualifier, name, List.of());
     }
     depth++;
     try {
@@ -935,7 +1031,7 @@ public final class Parser {
       } else {
         expect("]");
       }
-      return new TypeRef(name, arguments);
+      return new TypeRef(qualifier, name, arguments);
     } finally {
       depth--;
     }

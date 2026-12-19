@@ -11,6 +11,7 @@ import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.Declaration.Function;
 import com.thelivan.tlang.ast.Declaration.Struct;
 import com.thelivan.tlang.ast.Declaration.Sum;
+import com.thelivan.tlang.ast.ErrorExpression;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.ForLoop;
@@ -35,6 +36,7 @@ import com.thelivan.tlang.ast.Variant;
 import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Span;
 import com.thelivan.tlang.lexer.Token;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -50,6 +52,8 @@ final class JavaEmitter {
   private record Emitted(String value, boolean diverged) {}
 
   private final Checked checked;
+  private final Symbols symbols;
+  private String currentModule = "";
   private final StringBuilder code = new StringBuilder();
   private final StringBuilder lines =
       new StringBuilder("javaLine\tjavaCol\tstartLine\tstartCol\tendLine\tendCol\n");
@@ -57,15 +61,14 @@ final class JavaEmitter {
   private int lineNumber;
   private int nextLocal;
 
-  JavaEmitter(Checked checked) {
+  JavaEmitter(Checked checked, Symbols symbols) {
     this.checked = checked;
+    this.symbols = symbols;
   }
 
   Output emit(SourceModule module) {
-    String name =
-        Arrays.stream(module.name().split("\\."))
-            .map(JavaEmitter::identifier)
-            .collect(Collectors.joining("."));
+    currentModule = module.name();
+    String name = qualified(module.name());
     int dot = name.lastIndexOf('.');
     if (dot >= 0) {
       line("package " + name.substring(0, dot) + ";");
@@ -74,6 +77,7 @@ final class JavaEmitter {
     line("public final class " + simple + " {");
     indent++;
     line("private " + simple + "() {}");
+    var constants = new ArrayList<Declaration.Const>();
     for (Declaration decl : module.declarations()) {
       line("");
       String access = decl.exported() ? "public " : "private ";
@@ -94,7 +98,7 @@ final class JavaEmitter {
               f.name().span(),
               access
                   + "static "
-                  + java(Type.from(f.result()))
+                  + java(symbols.type(f.result()))
                   + " "
                   + id(f.name())
                   + "("
@@ -111,7 +115,24 @@ final class JavaEmitter {
           indent--;
           line("}");
         }
+        case Declaration.Const c -> {
+          constants.add(c);
+          line(
+              c.span(),
+              access + "static final " + java(symbols.type(c.type())) + " " + id(c.name()) + ";");
+        }
       }
+    }
+    if (!constants.isEmpty()) {
+      line("");
+      line("static {");
+      indent++;
+      for (Declaration.Const c : orderedConstants(constants)) {
+        String value = expression(c.value());
+        line(c.span(), id(c.name()) + " = " + value + ";");
+      }
+      indent--;
+      line("}");
     }
     boolean runnable =
         module.declarations().stream()
@@ -120,7 +141,7 @@ final class JavaEmitter {
                     decl instanceof Function main
                         && main.name().value().equals("main")
                         && main.parameters().isEmpty()
-                        && Type.from(main.result()).equals(Type.UNIT));
+                        && symbols.type(main.result()).equals(Type.UNIT));
     if (runnable) {
       line("");
       line("public static void main(java.lang.String[] args) { main(); }");
@@ -132,7 +153,7 @@ final class JavaEmitter {
 
   private void record(String access, Token name, List<Parameter> fields, String suffix) {
     String signature = access + "record " + id(name) + "(" + parameters(fields) + ")" + suffix;
-    if (fields.stream().noneMatch(p -> reference(Type.from(p.type())))) {
+    if (fields.stream().noneMatch(p -> reference(symbols.type(p.type())))) {
       line(name.span(), signature + " {}");
       return;
     }
@@ -148,7 +169,7 @@ final class JavaEmitter {
   }
 
   private void guard(Parameter param) {
-    if (reference(Type.from(param.type()))) {
+    if (reference(symbols.type(param.type()))) {
       line(param.name().span(), "java.util.Objects.requireNonNull(" + id(param.name()) + ");");
     }
   }
@@ -157,9 +178,9 @@ final class JavaEmitter {
     return !t.equals(Type.INT) && !t.equals(Type.FLOAT) && !t.equals(Type.BOOL);
   }
 
-  private static String parameters(List<Parameter> params) {
+  private String parameters(List<Parameter> params) {
     return params.stream()
-        .map(p -> java(Type.from(p.type())) + " " + id(p.name()))
+        .map(p -> java(symbols.type(p.type())) + " " + id(p.name()))
         .collect(Collectors.joining(", "));
   }
 
@@ -190,7 +211,21 @@ final class JavaEmitter {
     return identifier(token.value());
   }
 
-  private static String java(Type type) {
+  private static String qualified(String module) {
+    return Arrays.stream(module.split("\\."))
+        .map(JavaEmitter::identifier)
+        .collect(Collectors.joining("."));
+  }
+
+  private String qualify(String module, String name) {
+    String id = identifier(name);
+    if (module == null || module.isEmpty() || module.equals(currentModule)) {
+      return id;
+    }
+    return qualified(module) + "." + id;
+  }
+
+  private String java(Type type) {
     return switch (type.name()) {
       case "Int" -> "long";
       case "Float" -> "double";
@@ -200,11 +235,11 @@ final class JavaEmitter {
       case "Map" -> "tlang.runtime.TMap" + generics(type);
       case "Set" -> "tlang.runtime.TSet" + generics(type);
       case "Result", "Option", "Unit" -> "tlang.runtime." + type.name() + generics(type);
-      default -> type.name();
+      default -> qualify(type.module(), type.name());
     };
   }
 
-  private static String generics(Type type) {
+  private String generics(Type type) {
     if (type.arguments().isEmpty()) {
       return "";
     }
@@ -220,10 +255,13 @@ final class JavaEmitter {
         .collect(Collectors.joining(", ", "<", ">"));
   }
 
-  private static String variant(Type type, String name) {
-    return type.arguments().isEmpty()
-        ? name
-        : "tlang.runtime." + type.name() + "." + name + generics(type);
+  private String variant(Type type, String name) {
+    if (type.name().equals("Option") || type.name().equals("Result")) {
+      return type.arguments().isEmpty()
+          ? name
+          : "tlang.runtime." + type.name() + "." + name + generics(type);
+    }
+    return java(type) + "." + identifier(name);
   }
 
   private String local() {
@@ -285,12 +323,14 @@ final class JavaEmitter {
       case Name n ->
           switch (checked.target(n)) {
             case Checked.Target.Local(var name) -> identifier(name);
+            case Checked.Target.Const(var module, var name) -> qualify(module, name);
             case Checked.Target.Variant(var owner, var name) -> construct(n, owner, name, "");
             default -> throw new IllegalStateException("Unexpected name target " + n);
           };
       case Member m ->
           switch (checked.target(m)) {
             case Checked.Target.Variant(var owner, var name) -> construct(m, owner, name, "");
+            case Checked.Target.Const(var module, var name) -> qualify(module, name);
             case Checked.Target.Field(var name) ->
                 store(m, expression(m.target()) + "." + identifier(name) + "()");
             default -> throw new IllegalStateException("Unexpected member target " + m);
@@ -398,14 +438,14 @@ final class JavaEmitter {
         for (FieldInit field : r.fields()) {
           values.put(field.name().value(), expression(field.value()));
         }
-        if (!(checked.target(r) instanceof Checked.Target.Record(Struct s))) {
+        if (!(checked.target(r) instanceof Checked.Target.Record(var module, Struct s))) {
           throw new IllegalStateException("Unexpected record target " + r);
         }
         String args =
             s.fields().stream()
                 .map(p -> values.get(p.name().value()))
                 .collect(Collectors.joining(", "));
-        yield construct(r, checked.type(r), s.name().value(), args);
+        yield constructRecord(r, module, s, args);
       }
       case Update u -> {
         String base = expression(u.target());
@@ -413,14 +453,14 @@ final class JavaEmitter {
         for (FieldInit field : u.fields()) {
           values.put(field.name().value(), expression(field.value()));
         }
-        if (!(checked.target(u) instanceof Checked.Target.Record(Struct s))) {
+        if (!(checked.target(u) instanceof Checked.Target.Record(var module, Struct s))) {
           throw new IllegalStateException("Unexpected update target " + u);
         }
         String args =
             s.fields().stream()
                 .map(p -> values.getOrDefault(p.name().value(), base + "." + id(p.name()) + "()"))
                 .collect(Collectors.joining(", "));
-        yield construct(u, checked.type(u), s.name().value(), args);
+        yield constructRecord(u, module, s, args);
       }
       case Unary u -> {
         String operand = expression(u.expression());
@@ -459,7 +499,8 @@ final class JavaEmitter {
         yield "tlang.runtime.Unit.INSTANCE";
       }
       case Checked.Target.Std(var fn) -> store(expr, fn.javaTarget() + "(" + args + ")");
-      case Checked.Target.Function(var name) -> store(expr, identifier(name) + "(" + args + ")");
+      case Checked.Target.Function(var module, var name) ->
+          store(expr, qualify(module, name) + "(" + args + ")");
       case Checked.Target.Variant(var owner, var name) -> construct(expr, owner, name, args);
       default -> throw new IllegalStateException("Unexpected call target " + expr);
     };
@@ -467,6 +508,10 @@ final class JavaEmitter {
 
   private String construct(Expression expr, Type owner, String name, String args) {
     return store(expr, "new " + variant(owner, name) + "(" + args + ")");
+  }
+
+  private String constructRecord(Expression expr, String module, Struct s, String args) {
+    return store(expr, "new " + qualify(module, s.name().value()) + "(" + args + ")");
   }
 
   private Emitted block(Block block) {
@@ -532,13 +577,14 @@ final class JavaEmitter {
     line(m.span(), "switch (" + expression(m.subject()) + ") {");
     indent++;
     for (Match.Arm arm : m.arms()) {
-      String name = arm.variant().value();
+      String rawName = arm.variant().value();
+      String name = simpleVariant(rawName);
       String args =
           arm.bindings().stream()
               .map(t -> "var " + (t.value().equals("_") ? local() : id(t)))
               .collect(Collectors.joining(", "));
       String label =
-          name.equals("_") ? "default" : "case " + variant(subject, name) + "(" + args + ")";
+          rawName.equals("_") ? "default" : "case " + variant(subject, name) + "(" + args + ")";
       line(arm.variant().span(), label + " -> {");
       assign(result, arm.body());
       line("}");
@@ -555,8 +601,9 @@ final class JavaEmitter {
     indent++;
     boolean fellThrough = true;
     for (Match.Arm arm : m.arms()) {
-      String name = arm.variant().value();
-      if (name.equals("_")) {
+      String rawName = arm.variant().value();
+      String name = simpleVariant(rawName);
+      if (rawName.equals("_")) {
         if (arm.guard().isPresent()) {
           line(arm.variant().span(), "{");
           indent++;
@@ -626,6 +673,137 @@ final class JavaEmitter {
     indent--;
     line("}");
     return store(p, ok + ".value()");
+  }
+
+  private static String simpleVariant(String rawName) {
+    if (rawName.equals("_")) {
+      return rawName;
+    }
+    return rawName.substring(rawName.lastIndexOf('.') + 1);
+  }
+
+  private List<Declaration.Const> orderedConstants(List<Declaration.Const> constants) {
+    var byName = new HashMap<String, Declaration.Const>();
+    for (Declaration.Const c : constants) {
+      byName.put(c.name().value(), c);
+    }
+    var result = new ArrayList<Declaration.Const>();
+    var done = new java.util.HashSet<String>();
+    var visiting = new java.util.HashSet<String>();
+    for (Declaration.Const c : constants) {
+      visitConstant(c, byName, result, done, visiting);
+    }
+    return result;
+  }
+
+  private void visitConstant(
+      Declaration.Const current,
+      Map<String, Declaration.Const> byName,
+      List<Declaration.Const> result,
+      java.util.Set<String> done,
+      java.util.Set<String> visiting) {
+    String name = current.name().value();
+    if (done.contains(name) || !visiting.add(name)) {
+      return;
+    }
+    var deps = new java.util.HashSet<String>();
+    collectConstants(current.value(), deps);
+    for (var entry : byName.entrySet()) {
+      if (deps.contains(entry.getKey()) && !entry.getKey().equals(name)) {
+        visitConstant(entry.getValue(), byName, result, done, visiting);
+      }
+    }
+    visiting.remove(name);
+    done.add(name);
+    result.add(current);
+  }
+
+  private void collectConstants(Expression expr, java.util.Set<String> deps) {
+    if (checked.targets().get(expr) instanceof Checked.Target.Const(var module, var name)
+        && module.equals(currentModule)) {
+      deps.add(name);
+    }
+    switch (expr) {
+      case Literal ignored -> {}
+      case Name ignored -> {}
+      case ErrorExpression ignored -> {}
+      case Unary u -> collectConstants(u.expression(), deps);
+      case Binary b -> {
+        collectConstants(b.left(), deps);
+        collectConstants(b.right(), deps);
+      }
+      case Paren p -> collectConstants(p.expression(), deps);
+      case Member m -> collectConstants(m.target(), deps);
+      case Call c -> {
+        collectConstants(c.callee(), deps);
+        for (Expression arg : c.arguments()) {
+          collectConstants(arg, deps);
+        }
+      }
+      case Propagate p -> collectConstants(p.operand(), deps);
+      case Pipe p -> {
+        collectConstants(p.input(), deps);
+        collectConstants(p.step(), deps);
+      }
+      case ListLiteral l -> {
+        for (Expression element : l.elements()) {
+          collectConstants(element, deps);
+        }
+      }
+      case MapLiteral m -> {
+        for (MapLiteral.Entry entry : m.entries()) {
+          collectConstants(entry.key(), deps);
+          collectConstants(entry.value(), deps);
+        }
+      }
+      case RecordLiteral r -> {
+        collectConstants(r.type(), deps);
+        for (FieldInit field : r.fields()) {
+          collectConstants(field.value(), deps);
+        }
+      }
+      case Update u -> {
+        collectConstants(u.target(), deps);
+        for (FieldInit field : u.fields()) {
+          collectConstants(field.value(), deps);
+        }
+      }
+      case InterpolatedString s -> {
+        for (InterpolatedString.Part part : s.parts()) {
+          if (part instanceof InterpolatedString.Embedded embedded) {
+            collectConstants(embedded.expression(), deps);
+          }
+        }
+      }
+      case Block b -> {
+        for (Expression item : b.items()) {
+          collectConstants(item, deps);
+        }
+      }
+      case Binding b -> collectConstants(b.value(), deps);
+      case Assign a -> collectConstants(a.value(), deps);
+      case ForLoop f -> {
+        collectConstants(f.iterable(), deps);
+        collectConstants(f.body(), deps);
+      }
+      case WhileLoop w -> {
+        collectConstants(w.condition(), deps);
+        collectConstants(w.body(), deps);
+      }
+      case Return r -> r.value().ifPresent(v -> collectConstants(v, deps));
+      case Match m -> {
+        collectConstants(m.subject(), deps);
+        for (Match.Arm arm : m.arms()) {
+          arm.guard().ifPresent(g -> collectConstants(g, deps));
+          collectConstants(arm.body(), deps);
+        }
+      }
+      case Conditional c -> {
+        collectConstants(c.condition(), deps);
+        collectConstants(c.thenBranch(), deps);
+        collectConstants(c.elseBranch(), deps);
+      }
+    }
   }
 
   private String binary(Binary b) {

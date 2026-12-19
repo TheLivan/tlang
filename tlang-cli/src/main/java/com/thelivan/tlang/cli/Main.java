@@ -17,7 +17,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ScopeType;
 
-@Command(name = "tlang", description = "Check, build and run a single tlang module.")
+@Command(name = "tlang", description = "Check, build and run tlang modules.")
 public final class Main {
   static final int EXIT_OK = 0;
   static final int EXIT_ERROR = 1;
@@ -70,13 +70,13 @@ public final class Main {
         .execute(args);
   }
 
-  @Command(description = "Check a module without generating Java.")
+  @Command(description = "Check a module or directory without generating Java.")
   int check(
-      @Parameters(paramLabel = "<file.tl>") Path file,
+      @Parameters(paramLabel = "<path>") Path file,
       @Option(names = "--json", description = "Print structured diagnostics.") boolean json)
       throws IOException {
     long start = System.nanoTime();
-    var diagnostics = Tlang.check(file.toString(), read(file));
+    var diagnostics = Tlang.check(file);
     if (json) {
       boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Severity.ERROR);
       out.println(
@@ -86,9 +86,9 @@ public final class Main {
     return report(diagnostics);
   }
 
-  @Command(description = "Compile a module to Java 21 classes.")
+  @Command(description = "Compile a module or directory to Java 21 classes.")
   int build(
-      @Parameters(paramLabel = "<file.tl>") Path file,
+      @Parameters(paramLabel = "<path>") Path file,
       @Option(
               names = "-o",
               paramLabel = "<dir>",
@@ -96,15 +96,15 @@ public final class Main {
               description = "Output directory (default: ${DEFAULT-VALUE}).")
           Path output)
       throws IOException {
-    return report(Tlang.build(file.toString(), read(file), output));
+    return report(Tlang.build(file, output));
   }
 
   @Command(
       name = "run",
       description = "Compile and run main().",
-      customSynopsis = "tlang run [-h] <file.tl> [-- args...]")
+      customSynopsis = "tlang run [-h] <path> [-- args...]")
   int runProgram(
-      @Parameters(index = "0", paramLabel = "<file.tl>") Path file,
+      @Parameters(index = "0", paramLabel = "<path>") Path file,
       @Parameters(
               index = "1..*",
               arity = "0..*",
@@ -121,10 +121,9 @@ public final class Main {
             sub.commandSpec().commandLine(), "Place program arguments after --");
       }
     }
-    String source = read(file);
     Path output = Files.createTempDirectory("tlang-run-");
     try {
-      var build = Tlang.buildModule(file.toString(), source, output);
+      var build = Tlang.buildPath(file, output);
       if (report(build.diagnostics()) != EXIT_OK) {
         return EXIT_ERROR;
       }
@@ -137,13 +136,6 @@ public final class Main {
     } finally {
       Runner.clean(output);
     }
-  }
-
-  private static String read(Path file) throws IOException {
-    if (Files.isDirectory(file)) {
-      throw new IOException("path is a directory: " + file);
-    }
-    return Files.readString(file);
   }
 
   private int report(List<Diagnostic> diagnostics) {

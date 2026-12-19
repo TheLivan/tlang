@@ -1,30 +1,37 @@
 package com.thelivan.tlang.ast;
 
+import com.thelivan.tlang.diag.Span;
 import com.thelivan.tlang.lexer.Token;
 import java.util.List;
 import java.util.Objects;
 
 /** A top-level declaration. */
 public sealed interface Declaration
-    permits Declaration.Struct, Declaration.Sum, Declaration.Function {
+    permits Declaration.Struct, Declaration.Sum, Declaration.Function, Declaration.Const {
 
   Token name();
 
   boolean exported();
 
+  Span span();
+
   /** {@code record}. */
-  record Struct(boolean exported, Token name, List<Parameter> fields) implements Declaration {
+  record Struct(boolean exported, Token name, List<Parameter> fields, Span span)
+      implements Declaration {
     public Struct {
       Objects.requireNonNull(name);
       fields = List.copyOf(fields);
+      Objects.requireNonNull(span);
     }
   }
 
   /** {@code enum}. */
-  record Sum(boolean exported, Token name, List<Variant> variants) implements Declaration {
+  record Sum(boolean exported, Token name, List<Variant> variants, Span span)
+      implements Declaration {
     public Sum {
       Objects.requireNonNull(name);
       variants = List.copyOf(variants);
+      Objects.requireNonNull(span);
     }
   }
 
@@ -36,7 +43,8 @@ public sealed interface Declaration
       boolean io,
       List<Parameter> parameters,
       TypeRef result,
-      Block body)
+      Block body,
+      Span span)
       implements Declaration {
     public Function {
       Objects.requireNonNull(name);
@@ -44,6 +52,18 @@ public sealed interface Declaration
       parameters = List.copyOf(parameters);
       Objects.requireNonNull(result);
       Objects.requireNonNull(body);
+      Objects.requireNonNull(span);
+    }
+  }
+
+  /** Module constant: {@code [pub] let NAME: Type = value}. */
+  record Const(boolean exported, Token name, TypeRef type, Expression value, Span span)
+      implements Declaration {
+    public Const {
+      Objects.requireNonNull(name);
+      Objects.requireNonNull(type);
+      Objects.requireNonNull(value);
+      Objects.requireNonNull(span);
     }
   }
 }

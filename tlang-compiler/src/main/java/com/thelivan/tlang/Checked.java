@@ -11,13 +11,15 @@ record Checked(Map<Expression, Type> types, Map<Expression, Target> targets) {
 
     record Field(String name) implements Target {}
 
-    record Function(String name) implements Target {}
+    record Function(String module, String name) implements Target {}
+
+    record Const(String module, String name) implements Target {}
 
     record Std(Stdlib.Function function) implements Target {}
 
     record Variant(Type owner, String name) implements Target {}
 
-    record Record(Declaration.Struct declaration) implements Target {}
+    record Record(String module, Declaration.Struct declaration) implements Target {}
 
     record Panic() implements Target {}
   }

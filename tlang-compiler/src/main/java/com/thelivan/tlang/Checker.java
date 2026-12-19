@@ -9,11 +9,9 @@ import static com.thelivan.tlang.Type.UNIT;
 import static com.thelivan.tlang.Type.UNKNOWN;
 import static com.thelivan.tlang.diag.ErrorCode.E004_SYNTAX_ERROR;
 import static com.thelivan.tlang.diag.ErrorCode.E101_UNKNOWN_SYMBOL;
-import static com.thelivan.tlang.diag.ErrorCode.E102_UNKNOWN_MODULE;
 import static com.thelivan.tlang.diag.ErrorCode.E104_DUPLICATE_DECLARATION;
 import static com.thelivan.tlang.diag.ErrorCode.E106_SHADOWED_BINDING;
 import static com.thelivan.tlang.diag.ErrorCode.E107_UNUSED_BINDING;
-import static com.thelivan.tlang.diag.ErrorCode.E108_UNUSED_IMPORT;
 import static com.thelivan.tlang.diag.ErrorCode.E201_TYPE_ANNOTATION_NEEDED;
 import static com.thelivan.tlang.diag.ErrorCode.E202_TYPE_MISMATCH;
 import static com.thelivan.tlang.diag.ErrorCode.E203_WRONG_ARITY;
@@ -85,8 +83,7 @@ final class Checker {
   private final Set<String> mutable = new HashSet<>();
   private final Map<String, Token> unused = new LinkedHashMap<>();
   private Function function;
-  private final Map<String, Token> imports = new LinkedHashMap<>();
-  private final Set<String> usedImports = new HashSet<>();
+  private Declaration.Const constant;
   private int depth;
 
   Checker(Symbols symbols, Problems problems, boolean build) {
@@ -96,31 +93,31 @@ final class Checker {
   }
 
   Checked check(SourceModule module) {
-    for (Token token : module.imports()) {
-      if (!Stdlib.hasModule(token.value())) {
-        problems.error(E102_UNKNOWN_MODULE, token.span(), "Unknown module '" + token.value() + "'");
-      } else if (imports.putIfAbsent(token.value(), token) != null) {
-        problems.error(E104_DUPLICATE_DECLARATION, token.span(), "Duplicate import");
-      }
-    }
     for (Declaration decl : module.declarations()) {
       if (decl instanceof Function f) {
         function = f;
+        constant = null;
         locals.clear();
         mutable.clear();
         unused.clear();
         for (Parameter p : f.parameters()) {
-          bind(p.name(), Type.from(p.type()), false);
+          bind(p.name(), symbols.type(p.type()), false);
         }
-        check(f.body(), Type.from(f.result()));
+        check(f.body(), symbols.type(f.result()));
+        unused.values().forEach(this::unusedBinding);
+      } else if (decl instanceof Declaration.Const c) {
+        function = null;
+        constant = c;
+        locals.clear();
+        mutable.clear();
+        unused.clear();
+        check(c.value(), symbols.type(c.type()));
         unused.values().forEach(this::unusedBinding);
       }
     }
-    for (Token token : imports.values()) {
-      if (!usedImports.contains(token.value())) {
-        problems.error(E108_UNUSED_IMPORT, token.span(), "Unused import '" + token.value() + "'");
-      }
-    }
+    function = null;
+    constant = null;
+    symbols.checkUnusedImports();
     return new Checked(types, targets);
   }
 
@@ -157,7 +154,7 @@ final class Checker {
           case Block block -> block(block, expected);
           case Binding b -> {
             Type annotation =
-                b.annotation().filter(symbols::validate).map(Type::from).orElse(UNKNOWN);
+                b.annotation().filter(symbols::validate).map(symbols::type).orElse(UNKNOWN);
             Type value = check(b.value(), annotation);
             bind(b.name(), value.equals(NEVER) ? annotation : value, b.mutable());
             yield value.equals(NEVER) ? NEVER : UNIT;
@@ -167,8 +164,17 @@ final class Checker {
             Type type = locals.get(name);
             Type value;
             if (type == null) {
-              problems.unknown(a.name(), locals.keySet());
-              value = check(a.value(), UNKNOWN);
+              ConstRef ref = constant(name);
+              if (ref != null) {
+                problems.error(
+                    E304_ASSIGN_TO_IMMUTABLE,
+                    a.name().span(),
+                    "Cannot assign to immutable binding '" + name + "'");
+                value = check(a.value(), ref.owner().type(ref.declaration().type()));
+              } else {
+                problems.unknown(a.name(), locals.keySet());
+                value = check(a.value(), UNKNOWN);
+              }
             } else {
               if (!mutable.contains(name)) {
                 problems.error(
@@ -195,7 +201,7 @@ final class Checker {
             yield UNIT;
           }
           case Return ret -> {
-            Type result = Type.from(function.result());
+            Type result = function == null ? UNIT : symbols.type(function.result());
             if (ret.value().isPresent()) {
               check(ret.value().get(), result);
             } else {
@@ -223,32 +229,17 @@ final class Checker {
               targets.put(n, new Checked.Target.Local(name));
               yield locals.get(name);
             }
+            ConstRef ref = constant(name);
+            if (ref != null) {
+              targets.put(n, new Checked.Target.Const(ref.module(), name));
+              yield ref.owner().type(ref.declaration().type());
+            }
             yield problems.unknown(n.identifier(), locals.keySet());
           }
           case Call call -> call(call, call.callee(), call.arguments(), call.span(), expected);
           case Pipe pipe ->
               call(pipe, pipe.step().callee(), pipe.arguments(), pipe.step().span(), expected);
-          case Member m
-              when m.target() instanceof Name n
-                  && symbols.declarations.get(n.identifier().value()) instanceof Sum ->
-              construct(m, m, List.of(), m.span(), expected);
-          case Member m -> {
-            Type owner = check(m.target(), UNKNOWN);
-            List<Parameter> fields =
-                symbols.declarations.get(owner.name()) instanceof Struct s ? s.fields() : List.of();
-            yield fields.stream()
-                .filter(p -> p.name().value().equals(m.name().value()))
-                .map(
-                    p -> {
-                      targets.put(m, new Checked.Target.Field(p.name().value()));
-                      return Type.from(p.type());
-                    })
-                .findFirst()
-                .orElseGet(
-                    () ->
-                        problems.unknown(
-                            m.name(), fields.stream().map(p -> p.name().value()).toList()));
-          }
+          case Member m -> member(m, expected);
           case RecordLiteral record -> record(record);
           case Update update -> update(update);
           case Propagate p -> propagate(p);
@@ -417,16 +408,98 @@ final class Checker {
     return new TextEdit(b.right().span(), "\"" + value);
   }
 
+  private record EnumRef(String module, Symbols owner, Sum declaration) {}
+
+  private record ConstRef(String module, Symbols owner, Declaration.Const declaration) {}
+
+  private ConstRef constant(String name) {
+    if (symbols.declarations.get(name) instanceof Declaration.Const c) {
+      return new ConstRef(symbols.module, symbols, c);
+    }
+    Symbols.Imported imported = symbols.imported(name);
+    if (imported != null && !imported.qualified()) {
+      Symbols target = symbols.project.get(imported.module());
+      if (target != null && target.declarations.get(name) instanceof Declaration.Const c) {
+        symbols.useImport(name);
+        return new ConstRef(imported.module(), target, c);
+      }
+    }
+    return null;
+  }
+
+  private EnumRef enumType(Token name) {
+    if (symbols.declarations.get(name.value()) instanceof Sum sum) {
+      return new EnumRef(symbols.module, symbols, sum);
+    }
+    Symbols.Imported imported = symbols.imported(name.value());
+    if (imported != null && !imported.qualified()) {
+      Symbols target = symbols.project.get(imported.module());
+      if (target != null && target.declarations.get(name.value()) instanceof Sum sum) {
+        symbols.useImport(name.value());
+        return new EnumRef(imported.module(), target, sum);
+      }
+    }
+    return null;
+  }
+
+  private Type functionCall(
+      Expression expr,
+      Function f,
+      Symbols owner,
+      String displayName,
+      List<Expression> args,
+      Span span) {
+    if (f.io()) {
+      effect(span, displayName);
+    }
+    arguments(span, args, owner.types(f.parameters()));
+    targets.put(expr, new Checked.Target.Function(owner.module, f.name().value()));
+    return owner.type(f.result());
+  }
+
   private Type call(
       Expression expr, Expression callee, List<Expression> args, Span span, Type expected) {
     String name = Symbols.path(callee);
-    if (symbols.declarations.get(name) instanceof Function f) {
-      if (f.io()) {
-        effect(span, name);
+    if (callee instanceof Name n) {
+      String id = n.identifier().value();
+      if (symbols.declarations.get(id) instanceof Function f) {
+        return functionCall(expr, f, symbols, name, args, span);
       }
-      arguments(span, args, Symbols.types(f.parameters()));
-      targets.put(expr, new Checked.Target.Function(name));
-      return Type.from(f.result());
+      Symbols.Imported imported = symbols.imported(id);
+      if (imported != null && !imported.qualified()) {
+        symbols.useImport(id);
+        if (Stdlib.hasModule(imported.module())) {
+          return standardCall(expr, callee, args, span, imported.module(), id, expected);
+        }
+        Symbols target = symbols.project.get(imported.module());
+        if (target != null && target.declarations.get(id) instanceof Function f) {
+          return functionCall(expr, f, target, name, args, span);
+        }
+        return unknownCall(callee, args);
+      }
+    }
+    if (callee instanceof Member member && member.target() instanceof Name aliasName) {
+      Symbols.Imported imported = symbols.imported(aliasName.identifier().value());
+      if (imported != null && imported.qualified()) {
+        symbols.useImport(aliasName.identifier().value());
+        String targetModule = imported.module();
+        if (Stdlib.hasModule(targetModule)) {
+          return standardCall(
+              expr, callee, args, span, targetModule, member.name().value(), expected);
+        }
+        Symbols target = symbols.project.get(targetModule);
+        Declaration decl = target == null ? null : target.declarations.get(member.name().value());
+        if (decl == null) {
+          return unknownCall(callee, args);
+        }
+        if (!decl.exported()) {
+          symbols.reportPrivate(member.name(), targetModule);
+        }
+        if (decl instanceof Function f) {
+          return functionCall(expr, f, target, name, args, span);
+        }
+        return unknownCall(callee, args);
+      }
     }
     if (name.equals("todo")) {
       problems.arity(span, 0, args.size());
@@ -452,13 +525,6 @@ final class Checker {
       }
       targets.put(expr, new Checked.Target.Panic());
       return NEVER;
-    }
-    if (callee instanceof Member member && member.target() instanceof Name n) {
-      String module = "std." + n.identifier().value();
-      if (imports.containsKey(module)) {
-        usedImports.add(module);
-        return standardCall(expr, callee, args, span, module, member.name().value(), expected);
-      }
     }
     return construct(expr, callee, args, span, expected);
   }
@@ -831,6 +897,17 @@ final class Checker {
   }
 
   private void effect(Span span, String name) {
+    if (function == null) {
+      problems.error(
+          E301_IMPURE_CALL,
+          span,
+          "Constant '"
+              + (constant == null ? "" : constant.name().value())
+              + "' cannot call io function '"
+              + name
+              + "'");
+      return;
+    }
     if (!function.io()) {
       problems.report(
           E301_IMPURE_CALL,
@@ -850,6 +927,88 @@ final class Checker {
     for (int i = 0; i < args.size(); i++) {
       check(args.get(i), i < params.size() ? params.get(i) : UNKNOWN);
     }
+  }
+
+  private Type member(Member m, Type expected) {
+    List<Token> parts = Symbols.parts(m);
+    if (!parts.isEmpty() && !locals.containsKey(parts.getFirst().value())) {
+      if (parts.size() == 2) {
+        Token first = parts.get(0);
+        Token second = parts.get(1);
+        Symbols.Imported imported = symbols.imported(first.value());
+        if (imported != null && imported.qualified()) {
+          symbols.useImport(first.value());
+          String moduleName = imported.module();
+          Symbols target = symbols.project.get(moduleName);
+          if (target != null) {
+            Declaration decl = target.declarations.get(second.value());
+            if (decl == null) {
+              return problems.unknown(second, target.declarations.keySet());
+            }
+            if (!decl.exported()) {
+              symbols.reportPrivate(second, moduleName);
+            }
+            if (decl instanceof Declaration.Const c) {
+              targets.put(m, new Checked.Target.Const(moduleName, c.name().value()));
+              return target.type(c.type());
+            }
+            return problems.unknown(second, target.declarations.keySet());
+          }
+          return problems.unknown(second, List.of());
+        }
+        EnumRef ref = enumType(first);
+        if (ref != null) {
+          return constructVariant(m, ref, second, List.of(), m.span());
+        }
+      } else if (parts.size() == 3) {
+        Token alias = parts.get(0);
+        Symbols.Imported imported = symbols.imported(alias.value());
+        if (imported != null && imported.qualified() && !Stdlib.hasModule(imported.module())) {
+          symbols.useImport(alias.value());
+          String moduleName = imported.module();
+          Symbols target = symbols.project.get(moduleName);
+          Declaration decl = target == null ? null : target.declarations.get(parts.get(1).value());
+          if (decl instanceof Sum sum) {
+            if (!decl.exported()) {
+              symbols.reportPrivate(parts.get(1), moduleName);
+            }
+            return constructVariant(
+                m, new EnumRef(moduleName, target, sum), parts.get(2), List.of(), m.span());
+          }
+          if (decl != null) {
+            if (!decl.exported()) {
+              symbols.reportPrivate(parts.get(1), moduleName);
+            }
+          }
+          return problems.unknown(
+              parts.get(1), target == null ? List.of() : target.declarations.keySet());
+        }
+      }
+    }
+    Type owner = check(m.target(), UNKNOWN);
+    Symbols ownerSymbols = symbols.of(owner.module());
+    List<Parameter> fields =
+        ownerSymbols.declarations.get(owner.name()) instanceof Struct s ? s.fields() : List.of();
+    for (Parameter p : fields) {
+      if (p.name().value().equals(m.name().value())) {
+        targets.put(m, new Checked.Target.Field(p.name().value()));
+        return ownerSymbols.type(p.type());
+      }
+    }
+    return problems.unknown(m.name(), fields.stream().map(p -> p.name().value()).toList());
+  }
+
+  private Type constructVariant(
+      Expression expr, EnumRef ref, Token variantToken, List<Expression> args, Span span) {
+    Type owner = new Type(ref.module(), ref.declaration().name().value(), List.of());
+    var variants = ref.owner().variants(owner);
+    String key = owner.name() + "." + variantToken.value();
+    if (!variants.containsKey(key)) {
+      return problems.unknown(variantToken, variants.keySet());
+    }
+    arguments(span, args, variants.get(key));
+    targets.put(expr, new Checked.Target.Variant(owner, variantToken.value()));
+    return owner;
   }
 
   private Type construct(
@@ -874,33 +1033,102 @@ final class Checker {
         problems.error(E202_TYPE_MISMATCH, span, "Expected " + expected + ", found " + required);
         return UNKNOWN;
       }
-    } else if (target instanceof Member member
-        && member.target() instanceof Name n
-        && symbols.declarations.get(n.identifier().value()) instanceof Sum) {
-      owner = new Type(n.identifier().value());
-    } else if (target instanceof Name n) {
+      var variants = symbols.variants(owner);
+      if (!variants.containsKey(name)) {
+        return problems.unknown(((Member) target).name(), variants.keySet());
+      }
+      arguments(span, args, variants.get(name));
+      targets.put(expr, new Checked.Target.Variant(owner, name));
+      return owner;
+    }
+    List<Token> parts = Symbols.parts(target);
+    if (parts.size() == 2) {
+      EnumRef ref = enumType(parts.get(0));
+      if (ref != null) {
+        return constructVariant(expr, ref, parts.get(1), args, span);
+      }
+    } else if (parts.size() == 3) {
+      Token alias = parts.get(0);
+      Symbols.Imported imported = symbols.imported(alias.value());
+      if (imported != null && imported.qualified() && !Stdlib.hasModule(imported.module())) {
+        symbols.useImport(alias.value());
+        Symbols targetSymbols = symbols.project.get(imported.module());
+        Declaration decl =
+            targetSymbols == null ? null : targetSymbols.declarations.get(parts.get(1).value());
+        if (decl instanceof Sum sum) {
+          if (!decl.exported()) {
+            symbols.reportPrivate(parts.get(1), imported.module());
+          }
+          return constructVariant(
+              expr, new EnumRef(imported.module(), targetSymbols, sum), parts.get(2), args, span);
+        }
+        if (decl != null) {
+          if (!decl.exported()) {
+            symbols.reportPrivate(parts.get(1), imported.module());
+          }
+          return unknownCall(target, args);
+        }
+        return problems.unknown(
+            parts.get(1), targetSymbols == null ? List.of() : targetSymbols.declarations.keySet());
+      }
+    }
+    if (target instanceof Name n) {
       return problems.unknown(n.identifier(), symbols.declarations.keySet());
-    } else {
-      return unknownCall(target, args);
     }
-    var variants = symbols.variants(owner);
-    if (!variants.containsKey(name)) {
-      return problems.unknown(((Member) target).name(), variants.keySet());
-    }
-    arguments(span, args, variants.get(name));
-    targets.put(expr, new Checked.Target.Variant(owner, name));
-    return owner;
+    return unknownCall(target, args);
   }
 
   private Type record(RecordLiteral literal) {
-    String name = Symbols.path(literal.type());
-    if (!(symbols.declarations.get(name) instanceof Struct s)) {
-      problems.error(E101_UNKNOWN_SYMBOL, literal.type().span(), "Unknown record '" + name + "'");
+    List<Token> parts = Symbols.parts(literal.type());
+    String moduleName = null;
+    Symbols owner = null;
+    Token nameToken = null;
+    Declaration decl = null;
+    if (parts.size() == 1) {
+      nameToken = parts.get(0);
+      Symbols.Imported imported = symbols.imported(nameToken.value());
+      if (imported != null && !imported.qualified()) {
+        symbols.useImport(nameToken.value());
+        moduleName = imported.module();
+        owner = symbols.project.get(moduleName);
+        decl = owner == null ? null : owner.declarations.get(nameToken.value());
+        if (decl == null && owner != null) {
+          return problems.unknown(nameToken, owner.declarations.keySet());
+        }
+      } else {
+        moduleName = symbols.module;
+        owner = symbols;
+        decl = symbols.declarations.get(nameToken.value());
+      }
+    } else if (parts.size() == 2) {
+      Token alias = parts.get(0);
+      nameToken = parts.get(1);
+      Symbols.Imported imported = symbols.imported(alias.value());
+      if (imported != null && imported.qualified()) {
+        symbols.useImport(alias.value());
+        moduleName = imported.module();
+        owner = symbols.project.get(moduleName);
+        if (owner != null) {
+          decl = owner.declarations.get(nameToken.value());
+          if (decl == null) {
+            return problems.unknown(nameToken, owner.declarations.keySet());
+          }
+          if (!decl.exported()) {
+            symbols.reportPrivate(nameToken, moduleName);
+          }
+        }
+      }
+    }
+    if (!(decl instanceof Struct s) || owner == null || moduleName == null) {
+      problems.error(
+          E101_UNKNOWN_SYMBOL,
+          literal.type().span(),
+          "Unknown record '" + Symbols.path(literal.type()) + "'");
       return UNKNOWN;
     }
     Map<String, Type> fields = new LinkedHashMap<>();
     for (Parameter param : s.fields()) {
-      fields.put(param.name().value(), Type.from(param.type()));
+      fields.put(param.name().value(), owner.type(param.type()));
     }
     for (FieldInit field : literal.fields()) {
       if (!fields.containsKey(field.name().value())) {
@@ -912,8 +1140,8 @@ final class Checker {
     if (!fields.isEmpty()) {
       problems.error(E203_WRONG_ARITY, literal.span(), "Missing fields " + fields.keySet());
     }
-    targets.put(literal, new Checked.Target.Record(s));
-    return new Type(name);
+    targets.put(literal, new Checked.Target.Record(moduleName, s));
+    return new Type(moduleName, s.name().value(), List.of());
   }
 
   private Type update(Update update) {
@@ -922,7 +1150,8 @@ final class Checker {
       update.fields().forEach(field -> check(field.value(), UNKNOWN));
       return UNKNOWN;
     }
-    if (!(symbols.declarations.get(target.name()) instanceof Struct s)) {
+    Symbols owner = symbols.of(target.module());
+    if (!(owner.declarations.get(target.name()) instanceof Struct s)) {
       problems.error(
           E202_TYPE_MISMATCH, update.target().span(), "Expected a record, found " + target);
       update.fields().forEach(field -> check(field.value(), UNKNOWN));
@@ -930,7 +1159,7 @@ final class Checker {
     }
     Map<String, Type> fields = new LinkedHashMap<>();
     for (Parameter param : s.fields()) {
-      fields.put(param.name().value(), Type.from(param.type()));
+      fields.put(param.name().value(), owner.type(param.type()));
     }
     var seen = new HashSet<String>();
     for (FieldInit field : update.fields()) {
@@ -946,13 +1175,13 @@ final class Checker {
         check(field.value(), fields.get(name));
       }
     }
-    targets.put(update, new Checked.Target.Record(s));
+    targets.put(update, new Checked.Target.Record(target.module(), s));
     return target;
   }
 
   private Type propagate(Propagate p) {
     Type operand = check(p.operand(), UNKNOWN);
-    Type result = Type.from(function.result());
+    Type result = function == null ? UNIT : symbols.type(function.result());
     if (operand.equals(UNKNOWN)) {
       return UNKNOWN;
     }
@@ -967,6 +1196,22 @@ final class Checker {
         p.span(),
         "Cannot propagate " + operand + " from a function returning " + result);
     return UNKNOWN;
+  }
+
+  private String matchKey(Type subject, Token arm) {
+    String raw = arm.value();
+    if (subject.name().equals("Option") || subject.name().equals("Result")) {
+      return raw;
+    }
+    String[] segments = raw.split("\\.");
+    if (segments.length == 3 && segments[1].equals(subject.name())) {
+      Symbols.Imported imported = symbols.imported(segments[0]);
+      if (imported != null && imported.qualified() && imported.module().equals(subject.module())) {
+        symbols.useImport(segments[0]);
+        return segments[1] + "." + segments[2];
+      }
+    }
+    return raw;
   }
 
   private Type match(Match m, Type expected) {
@@ -984,8 +1229,9 @@ final class Checker {
     boolean sawArm = false;
     boolean allNever = true;
     for (Match.Arm arm : m.arms()) {
-      String name = arm.variant().value();
-      boolean wildcard = name.equals("_");
+      String rawName = arm.variant().value();
+      boolean wildcard = rawName.equals("_");
+      String name = wildcard ? rawName : matchKey(subject, arm.variant());
       if (!wildcard && !variants.containsKey(name)) {
         problems.unknown(arm.variant(), variants.keySet());
         continue;

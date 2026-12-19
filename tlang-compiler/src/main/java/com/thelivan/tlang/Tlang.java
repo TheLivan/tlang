@@ -33,6 +33,27 @@ public final class Tlang {
     return buildModule(file, source, output).diagnostics();
   }
 
+  public static List<Diagnostic> check(Path path) throws IOException {
+    if (Files.isDirectory(path)) {
+      return Project.check(path);
+    }
+    return check(path.toString(), Files.readString(path, StandardCharsets.UTF_8));
+  }
+
+  public static List<Diagnostic> build(Path path, Path output) throws IOException {
+    if (Files.isDirectory(path)) {
+      return Project.build(path, output, false).diagnostics();
+    }
+    return build(path.toString(), Files.readString(path, StandardCharsets.UTF_8), output);
+  }
+
+  public static BuildResult buildPath(Path path, Path output) throws IOException {
+    if (Files.isDirectory(path)) {
+      return Project.build(path, output, true);
+    }
+    return buildModule(path.toString(), Files.readString(path, StandardCharsets.UTF_8), output);
+  }
+
   public record BuildResult(List<Diagnostic> diagnostics, Optional<String> mainClass) {
     public BuildResult {
       diagnostics = List.copyOf(diagnostics);
@@ -45,19 +66,20 @@ public final class Tlang {
     if (!checked.diagnostics().isEmpty()) {
       return new BuildResult(checked.diagnostics(), Optional.empty());
     }
-    var generated = new JavaEmitter(checked.checked()).emit(checked.module());
+    var generated = new JavaEmitter(checked.checked(), checked.symbols()).emit(checked.module());
     String relative = generated.className().replace('.', '/');
     Path java = output.resolve("sources").resolve(relative + ".java");
     Files.createDirectories(java.getParent());
     Files.writeString(java, generated.source());
     Files.writeString(java.resolveSibling(java.getFileName() + ".map.tsv"), generated.lineMap());
-    compile(java, output);
+    compile(List.of(java), output);
     return new BuildResult(
         checked.diagnostics(),
         generated.runnable() ? Optional.of(generated.className()) : Optional.empty());
   }
 
-  private record Analysis(SourceModule module, Checked checked, List<Diagnostic> diagnostics) {}
+  private record Analysis(
+      SourceModule module, Symbols symbols, Checked checked, List<Diagnostic> diagnostics) {}
 
   private static Analysis analyze(String file, String source, boolean build) {
     var bag = new DiagnosticBag();
@@ -66,10 +88,10 @@ public final class Tlang {
     var symbols = new Symbols(module, problems);
     Checked checked =
         bag.hasErrors() ? Checked.empty() : new Checker(symbols, problems, build).check(module);
-    return new Analysis(module, checked, bag.diagnostics());
+    return new Analysis(module, symbols, checked, bag.diagnostics());
   }
 
-  private static void compile(Path java, Path output) throws IOException {
+  static void compile(List<Path> javaFiles, Path output) throws IOException {
     var options =
         List.of(
             "--release",
@@ -82,7 +104,7 @@ public final class Tlang {
             "-d",
             output.toAbsolutePath().toString());
     if (NATIVE) {
-      compileWithJdk(java, options);
+      compileWithJdk(javaFiles, options);
       return;
     }
     var compiler = ToolProvider.getSystemJavaCompiler();
@@ -92,19 +114,26 @@ public final class Tlang {
     var errors = new DiagnosticCollector<JavaFileObject>();
     try (var files = compiler.getStandardFileManager(errors, Locale.ROOT, StandardCharsets.UTF_8)) {
       var task =
-          compiler.getTask(null, files, errors, options, null, files.getJavaFileObjects(java));
+          compiler.getTask(
+              null, files, errors, options, null, files.getJavaFileObjectsFromPaths(javaFiles));
       if (!task.call()) {
         throw new IOException(
-            "javac rejected generated source " + java + "\n" + errors.getDiagnostics());
+            "javac rejected generated source "
+                + javaFiles.getFirst()
+                + "\n"
+                + errors.getDiagnostics());
       }
     }
   }
 
   // Native Image has no system Java compiler. Only the Java backend needs a local JDK.
-  private static void compileWithJdk(Path java, List<String> options) throws IOException {
+  private static void compileWithJdk(List<Path> javaFiles, List<String> options)
+      throws IOException {
     var builder = new ProcessBuilder(jdkTool("javac"));
     builder.command().addAll(options);
-    builder.command().add(java.toAbsolutePath().toString());
+    for (Path java : javaFiles) {
+      builder.command().add(java.toAbsolutePath().toString());
+    }
     Process process;
     try {
       process = builder.inheritIO().start();
@@ -113,7 +142,7 @@ public final class Tlang {
     }
     try {
       if (process.waitFor() != 0) {
-        throw new IOException("javac rejected generated source " + java);
+        throw new IOException("javac rejected generated source " + javaFiles.getFirst());
       }
     } catch (InterruptedException e) {
       process.destroy();
