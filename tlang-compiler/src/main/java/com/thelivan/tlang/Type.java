@@ -1,6 +1,5 @@
 package com.thelivan.tlang;
 
-import com.thelivan.tlang.ast.TypeRef;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -28,14 +27,16 @@ record Type(String module, String name, List<Type> arguments) {
     arguments = List.copyOf(arguments);
   }
 
-  static Type from(TypeRef ref) {
-    return new Type(ref.name().value(), ref.arguments().stream().map(Type::from).toList());
+  static Type optionType(Type element) {
+    return element.equals(UNKNOWN) ? UNKNOWN : new Type("Option", List.of(element));
   }
 
   @Override
   public String toString() {
+    String display = module.isEmpty() ? name : module + "." + name;
     return arguments.isEmpty()
-        ? name
-        : name + arguments.stream().map(Type::toString).collect(Collectors.joining(", ", "[", "]"));
+        ? display
+        : display
+            + arguments.stream().map(Type::toString).collect(Collectors.joining(", ", "[", "]"));
   }
 }

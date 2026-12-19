@@ -27,6 +27,83 @@ class BuildTest {
   @TempDir Path output;
 
   @Test
+  void initializesConstantsThroughCallsPipesAndRecursiveFunctions() throws Exception {
+    String source =
+        """
+        module demo
+        pub let first: Str = read()
+        pub let total: Int = 2 |> descend()
+        fn read() -> Str { text }
+        fn descend(n: Int) -> Int { if n == 0 { base } else { step(n - 1) } }
+        fn step(n: Int) -> Int { descend(n) }
+        let text: Str = "tlang"
+        let base: Int = 42
+        """;
+    assertEquals(List.of(), Tlang.build("demo.tl", source, output));
+    try (var loader = loader()) {
+      var demo = loader.loadClass("demo");
+      assertEquals("tlang", demo.getField("first").get(null));
+      assertEquals(42L, demo.getField("total").get(null));
+    }
+  }
+
+  @Test
+  void rejectsConstantCyclesIncludingOnesThroughCalls() {
+    for (String value : List.of("a", "read()")) {
+      String source =
+          "module demo\nlet a: Int = b\nlet b: Int = " + value + "\nfn read() -> Int { a }";
+      var errors = Tlang.check("demo.tl", source);
+      assertEquals(1, errors.size(), errors.toString());
+      var error = errors.getFirst();
+      assertEquals(ErrorCode.E109_CYCLIC_CONSTANT, error.code());
+      assertEquals(new Span(2, 5, 2, 6), error.span());
+      assertTrue(error.message().contains("a -> b -> a"));
+      assertTrue(error.suggestedFixes().isEmpty());
+    }
+  }
+
+  @Test
+  void snapshotsMutableReadsBeforeLaterOperandsArgumentsFieldsAndGuards() throws Exception {
+    String source =
+        """
+        module demo
+        record Pair { a: Int, b: Int }
+        fn minus(a: Int, b: Int) -> Int { a - b }
+        pub fn sum() -> Int {
+          var x = 1
+          x + { x = 10
+            2 }
+        }
+        pub fn piped() -> Int {
+          var x = 1
+          x |> minus(if { x = 10 } == {} { 2 } else { 3 })
+        }
+        pub fn fields() -> Int {
+          var x = 1
+          Pair { b: x, a: { x = 10
+            2 } }.b
+        }
+        pub fn guarded() -> Str {
+          var x: Option[Int] = Some(1)
+          match x {
+            Some(_) if { x = None
+              false } -> "guard"
+            Some(_) -> "some"
+            None -> "none"
+          }
+        }
+        """;
+    assertEquals(List.of(), Tlang.build("demo.tl", source, output));
+    try (var loader = loader()) {
+      var demo = loader.loadClass("demo");
+      assertEquals(3L, demo.getMethod("sum").invoke(null));
+      assertEquals(-1L, demo.getMethod("piped").invoke(null));
+      assertEquals(1L, demo.getMethod("fields").invoke(null));
+      assertEquals("some", demo.getMethod("guarded").invoke(null));
+    }
+  }
+
+  @Test
   void emitsTypedListsAndNestedEmptyLists() throws Exception {
     var source =
         """

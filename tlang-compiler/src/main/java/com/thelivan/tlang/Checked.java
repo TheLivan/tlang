@@ -2,12 +2,16 @@ package com.thelivan.tlang;
 
 import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.Expression;
+import java.util.List;
 import java.util.Map;
 
 /** Type and symbol resolution results produced by {@link Checker} for code generation. */
-record Checked(Map<Expression, Type> types, Map<Expression, Target> targets) {
+record Checked(
+    Map<Expression, Type> types,
+    Map<Expression, Target> targets,
+    List<Declaration.Const> constants) {
   sealed interface Target {
-    record Local(String name) implements Target {}
+    record Local(String name, boolean mutable) implements Target {}
 
     record Field(String name) implements Target {}
 
@@ -25,7 +29,7 @@ record Checked(Map<Expression, Type> types, Map<Expression, Target> targets) {
   }
 
   static Checked empty() {
-    return new Checked(Map.of(), Map.of());
+    return new Checked(Map.of(), Map.of(), List.of());
   }
 
   Type type(Expression expr) {

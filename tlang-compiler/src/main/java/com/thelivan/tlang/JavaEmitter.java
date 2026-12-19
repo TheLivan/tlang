@@ -11,7 +11,6 @@ import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.Declaration.Function;
 import com.thelivan.tlang.ast.Declaration.Struct;
 import com.thelivan.tlang.ast.Declaration.Sum;
-import com.thelivan.tlang.ast.ErrorExpression;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.ForLoop;
@@ -36,7 +35,6 @@ import com.thelivan.tlang.ast.Variant;
 import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Span;
 import com.thelivan.tlang.lexer.Token;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -49,7 +47,14 @@ import javax.lang.model.SourceVersion;
 final class JavaEmitter {
   record Output(String className, String source, String lineMap, boolean runnable) {}
 
-  private record Emitted(String value, boolean diverged) {}
+  private record Emitted(String value, boolean diverged) {
+    Emitted(String value) {
+      this(value, false);
+    }
+  }
+
+  private static final Emitted DIVERGED = new Emitted("", true);
+  private static final Emitted UNIT = new Emitted("tlang.runtime.Unit.INSTANCE");
 
   private final Checked checked;
   private final Symbols symbols;
@@ -77,9 +82,10 @@ final class JavaEmitter {
     line("public final class " + simple + " {");
     indent++;
     line("private " + simple + "() {}");
-    var constants = new ArrayList<Declaration.Const>();
     for (Declaration decl : module.declarations()) {
-      line("");
+      if (!(decl instanceof Declaration.Const)) {
+        line("");
+      }
       String access = decl.exported() ? "public " : "private ";
       switch (decl) {
         case Struct s -> record(access, s.name(), s.fields(), "");
@@ -102,35 +108,29 @@ final class JavaEmitter {
                   + " "
                   + id(f.name())
                   + "("
-                  + parameters(f.parameters())
+                  + parameters(f.parameters(), true)
                   + ") {");
           indent++;
           for (Parameter param : f.parameters()) {
-            guard(param);
+            guard(param, true);
           }
-          Emitted body = block(f.body());
-          if (!body.diverged()) {
-            line(f.body().span(), "return " + body.value() + ";");
-          }
+          emitReturn(f.body().span(), block(f.body()));
           indent--;
           line("}");
         }
-        case Declaration.Const c -> {
-          constants.add(c);
-          line(
-              c.span(),
-              access + "static final " + java(symbols.type(c.type())) + " " + id(c.name()) + ";");
-        }
+        case Declaration.Const ignored -> {} // Emit in dependency order below.
       }
     }
-    if (!constants.isEmpty()) {
+    // A Java static initializer must be able to complete normally, even for panic().
+    for (Declaration.Const c : checked.constants()) {
+      String access = c.exported() ? "public " : "private ";
+      String type = java(symbols.type(c.type()));
+      String init = "$init$" + id(c.name()) + "()";
       line("");
-      line("static {");
+      line(c.span(), access + "static final " + type + " " + id(c.name()) + " = " + init + ";");
+      line("private static " + type + " " + init + " {");
       indent++;
-      for (Declaration.Const c : orderedConstants(constants)) {
-        String value = expression(c.value());
-        line(c.span(), id(c.name()) + " = " + value + ";");
-      }
+      emitReturn(c.span(), expression(c.value()));
       indent--;
       line("}");
     }
@@ -152,7 +152,8 @@ final class JavaEmitter {
   }
 
   private void record(String access, Token name, List<Parameter> fields, String suffix) {
-    String signature = access + "record " + id(name) + "(" + parameters(fields) + ")" + suffix;
+    String signature =
+        access + "record " + id(name) + "(" + parameters(fields, false) + ")" + suffix;
     if (fields.stream().noneMatch(p -> reference(symbols.type(p.type())))) {
       line(name.span(), signature + " {}");
       return;
@@ -161,16 +162,18 @@ final class JavaEmitter {
     indent++;
     line(access + id(name) + " {");
     indent++;
-    fields.forEach(this::guard);
+    fields.forEach(field -> guard(field, false));
     indent--;
     line("}");
     indent--;
     line("}");
   }
 
-  private void guard(Parameter param) {
+  private void guard(Parameter param, boolean local) {
     if (reference(symbols.type(param.type()))) {
-      line(param.name().span(), "java.util.Objects.requireNonNull(" + id(param.name()) + ");");
+      line(
+          param.name().span(),
+          "java.util.Objects.requireNonNull(" + parameterName(param, local) + ");");
     }
   }
 
@@ -178,10 +181,21 @@ final class JavaEmitter {
     return !t.equals(Type.INT) && !t.equals(Type.FLOAT) && !t.equals(Type.BOOL);
   }
 
-  private String parameters(List<Parameter> params) {
+  private String parameters(List<Parameter> params, boolean local) {
     return params.stream()
-        .map(p -> java(symbols.type(p.type())) + " " + id(p.name()))
+        .map(p -> java(symbols.type(p.type())) + " " + parameterName(p, local))
         .collect(Collectors.joining(", "));
+  }
+
+  private static String parameterName(Parameter param, boolean local) {
+    return local ? localName(param.name()) : id(param.name());
+  }
+
+  // Keep bindings out of the namespace used for package-qualified Java calls.
+  private static String localName(Token token) {
+    return token.value().equals("_")
+        ? "$unused$" + token.span().startLine() + "$" + token.span().startCol()
+        : "$" + token.value();
   }
 
   private static String identifier(String name) {
@@ -226,6 +240,10 @@ final class JavaEmitter {
   }
 
   private String java(Type type) {
+    // Both branches can exit before producing an inferred collection, e.g. List[never].
+    if (type.equals(Type.NEVER)) {
+      return "java.lang.Void";
+    }
     return switch (type.name()) {
       case "Int" -> "long";
       case "Float" -> "double";
@@ -269,11 +287,11 @@ final class JavaEmitter {
     return "$" + nextLocal;
   }
 
-  private String store(Expression expr, String value) {
+  private Emitted store(Expression expr, String value) {
     String name = local();
     Span span = expr instanceof Pipe pipe ? pipe.step().span() : expr.span();
     line(span, java(checked.type(expr)) + " " + name + " = " + value + ";");
-    return name;
+    return new Emitted(name);
   }
 
   // Java shares the supported escapes except for \$, which is specific to interpolation.
@@ -293,189 +311,190 @@ final class JavaEmitter {
     return result.toString();
   }
 
-  private String expression(Expression expr) {
+  private Emitted expression(Expression expr) {
     return switch (expr) {
       case Literal l ->
-          switch (l.token().kind()) {
-            case INT -> Long.parseLong(l.token().value().replace("_", "")) + "L";
-            case STRING -> stringLiteral(l.token().value());
-            default -> l.token().value();
-          };
+          new Emitted(
+              switch (l.token().kind()) {
+                case INT -> Long.parseLong(l.token().value().replace("_", "")) + "L";
+                case STRING -> stringLiteral(l.token().value());
+                default -> l.token().value();
+              });
       case ListLiteral list -> {
-        String items =
-            list.elements().stream().map(this::expression).collect(Collectors.joining(", "));
-        yield store(list, "new tlang.runtime.TList<>(java.util.List.of(" + items + "))");
+        Emitted items = arguments(list.elements());
+        yield items.diverged()
+            ? DIVERGED
+            : store(list, "new tlang.runtime.TList<>(java.util.List.of(" + items.value() + "))");
       }
       case MapLiteral map -> map(map);
       case InterpolatedString string -> {
         var parts = new StringJoiner(" + ");
         for (var part : string.parts()) {
-          parts.add(
-              switch (part) {
-                case InterpolatedString.Text text ->
-                    "\"" + stringLiteral(text.token().value()) + "\"";
-                case InterpolatedString.Embedded embedded ->
-                    "tlang.runtime.TRuntime.show(" + expression(embedded.expression()) + ")";
-              });
+          switch (part) {
+            case InterpolatedString.Text text ->
+                parts.add("\"" + stringLiteral(text.token().value()) + "\"");
+            case InterpolatedString.Embedded embedded -> {
+              Emitted value = expression(embedded.expression());
+              if (value.diverged()) {
+                yield DIVERGED;
+              }
+              parts.add("tlang.runtime.TRuntime.show(" + value.value() + ")");
+            }
+          }
         }
         yield store(string, parts.toString());
       }
       case Name n ->
           switch (checked.target(n)) {
-            case Checked.Target.Local(var name) -> identifier(name);
-            case Checked.Target.Const(var module, var name) -> qualify(module, name);
+            case Checked.Target.Local local -> {
+              String name = localName(n.identifier());
+              yield local.mutable() ? store(n, name) : new Emitted(name);
+            }
+            // Reading an imported field may initialize its class and panic.
+            case Checked.Target.Const(var module, var name) ->
+                module.equals(currentModule)
+                    ? new Emitted(identifier(name))
+                    : store(n, qualify(module, name));
             case Checked.Target.Variant(var owner, var name) -> construct(n, owner, name, "");
             default -> throw new IllegalStateException("Unexpected name target " + n);
           };
       case Member m ->
           switch (checked.target(m)) {
             case Checked.Target.Variant(var owner, var name) -> construct(m, owner, name, "");
-            case Checked.Target.Const(var module, var name) -> qualify(module, name);
-            case Checked.Target.Field(var name) ->
-                store(m, expression(m.target()) + "." + identifier(name) + "()");
+            case Checked.Target.Const(var module, var name) -> store(m, qualify(module, name));
+            case Checked.Target.Field(var name) -> {
+              Emitted target = expression(m.target());
+              yield target.diverged()
+                  ? DIVERGED
+                  : store(m, target.value() + "." + identifier(name) + "()");
+            }
             default -> throw new IllegalStateException("Unexpected member target " + m);
           };
       case Paren p -> expression(p.expression());
       case Block b -> {
-        if (checked.type(b).equals(Type.NEVER)) {
-          line("{");
-          indent++;
-          block(b);
-          indent--;
-          line("}");
-          yield "tlang.runtime.Unit.INSTANCE";
-        }
-        String result = local();
-        line(b.span(), java(checked.type(b)) + " " + result + ";");
+        String result = declareResult(b);
         line("{");
-        indent++;
-        Emitted body = block(b);
-        if (!body.diverged()) {
-          line(b.span(), result + " = " + body.value() + ";");
-        }
-        indent--;
+        boolean diverged = assign(result, b);
         line("}");
-        yield result;
+        yield diverged ? DIVERGED : new Emitted(result);
       }
       case Binding b -> {
-        String value = expression(b.value());
-        if (!checked.type(b.value()).equals(Type.NEVER) && !b.name().value().equals("_")) {
-          line(b.span(), java(checked.type(b.value())) + " " + id(b.name()) + " = " + value + ";");
+        Emitted value = expression(b.value());
+        if (value.diverged()) {
+          yield DIVERGED;
         }
-        yield "tlang.runtime.Unit.INSTANCE";
+        if (!b.name().value().equals("_")) {
+          line(
+              b.span(),
+              java(checked.type(b.value()))
+                  + " "
+                  + localName(b.name())
+                  + " = "
+                  + value.value()
+                  + ";");
+        }
+        yield UNIT;
       }
       case Assign a -> {
-        String value = expression(a.value());
-        if (checked.type(a.value()).equals(Type.NEVER)) {
-          yield "tlang.runtime.Unit.INSTANCE";
+        Emitted value = expression(a.value());
+        if (value.diverged()) {
+          yield DIVERGED;
         }
-        String name =
-            switch (checked.target(a)) {
-              case Checked.Target.Local(var local) -> identifier(local);
-              default -> throw new IllegalStateException("Unexpected assign target " + a);
-            };
-        line(a.span(), name + " = " + value + ";");
-        yield "tlang.runtime.Unit.INSTANCE";
+        line(a.span(), localName(a.name()) + " = " + value.value() + ";");
+        yield UNIT;
       }
       case ForLoop loop -> {
-        String iterable = expression(loop.iterable());
-        String name = loop.variable().value().equals("_") ? local() : id(loop.variable());
-        line(loop.span(), "for (var " + name + " : " + iterable + ".values()) {");
+        Emitted iterable = expression(loop.iterable());
+        if (iterable.diverged()) {
+          yield DIVERGED;
+        }
+        line(
+            loop.span(),
+            "for (var " + localName(loop.variable()) + " : " + iterable.value() + ".values()) {");
         indent++;
         block(loop.body());
         indent--;
         line("}");
-        yield "tlang.runtime.Unit.INSTANCE";
+        yield UNIT;
       }
       case WhileLoop loop -> {
         line(loop.span(), "while (true) {");
         indent++;
-        String condition = expression(loop.condition());
-        line(loop.condition().span(), "if (!(" + condition + ")) {");
-        indent++;
-        line("break;");
+        Emitted condition = expression(loop.condition());
+        if (!condition.diverged()) {
+          line(loop.condition().span(), "if (!(" + condition.value() + ")) {");
+          indent++;
+          line("break;");
+          indent--;
+          line("}");
+          block(loop.body());
+        }
         indent--;
         line("}");
-        block(loop.body());
-        indent--;
-        line("}");
-        yield "tlang.runtime.Unit.INSTANCE";
+        yield condition.diverged() ? DIVERGED : UNIT;
       }
       case Return ret -> {
-        if (ret.value().isEmpty()) {
-          line(ret.span(), "return tlang.runtime.Unit.INSTANCE;");
-        } else if (checked.type(ret.value().get()).equals(Type.NEVER)) {
-          expression(ret.value().get());
-        } else {
-          line(ret.span(), "return " + expression(ret.value().get()) + ";");
-        }
-        yield "tlang.runtime.Unit.INSTANCE";
+        emitReturn(ret.span(), ret.value().map(this::expression).orElse(UNIT));
+        yield DIVERGED;
       }
       case Conditional c -> {
-        if (checked.type(c).equals(Type.NEVER)) {
-          line(c.condition().span(), "if (" + expression(c.condition()) + ") {");
-          assign(null, c.thenBranch());
-          line("} else {");
-          assign(null, c.elseBranch());
-          line("}");
-          yield "tlang.runtime.Unit.INSTANCE";
+        Emitted condition = expression(c.condition());
+        if (condition.diverged()) {
+          yield DIVERGED;
         }
-        String result = local();
-        line(c.span(), java(checked.type(c)) + " " + result + ";");
-        line(c.condition().span(), "if (" + expression(c.condition()) + ") {");
-        assign(result, c.thenBranch());
+        String result = declareResult(c);
+        line(c.condition().span(), "if (" + condition.value() + ") {");
+        boolean thenExits = assign(result, c.thenBranch());
         line("} else {");
-        assign(result, c.elseBranch());
+        boolean elseExits = assign(result, c.elseBranch());
         line("}");
-        yield result;
+        yield thenExits && elseExits ? DIVERGED : new Emitted(result);
       }
       case Match m -> match(m);
       case Propagate p -> propagate(p);
       case Call c -> invoke(c, c.arguments(), c.span());
       case Pipe p -> invoke(p, p.arguments(), p.step().span());
-      case RecordLiteral r -> {
-        Map<String, String> values = new HashMap<>();
-        for (FieldInit field : r.fields()) {
-          values.put(field.name().value(), expression(field.value()));
-        }
-        if (!(checked.target(r) instanceof Checked.Target.Record(var module, Struct s))) {
-          throw new IllegalStateException("Unexpected record target " + r);
-        }
-        String args =
-            s.fields().stream()
-                .map(p -> values.get(p.name().value()))
-                .collect(Collectors.joining(", "));
-        yield constructRecord(r, module, s, args);
-      }
+      case RecordLiteral r -> recordValue(r, r.fields(), "");
       case Update u -> {
-        String base = expression(u.target());
-        Map<String, String> values = new HashMap<>();
-        for (FieldInit field : u.fields()) {
-          values.put(field.name().value(), expression(field.value()));
-        }
-        if (!(checked.target(u) instanceof Checked.Target.Record(var module, Struct s))) {
-          throw new IllegalStateException("Unexpected update target " + u);
-        }
-        String args =
-            s.fields().stream()
-                .map(p -> values.getOrDefault(p.name().value(), base + "." + id(p.name()) + "()"))
-                .collect(Collectors.joining(", "));
-        yield constructRecord(u, module, s, args);
+        Emitted base = expression(u.target());
+        yield base.diverged() ? DIVERGED : recordValue(u, u.fields(), base.value());
       }
       case Unary u -> {
-        String operand = expression(u.expression());
+        Emitted operand = expression(u.expression());
+        if (operand.diverged()) {
+          yield DIVERGED;
+        }
         yield store(
             u,
             checked.type(u).equals(Type.INT)
-                ? "java.lang.Math.negateExact(" + operand + ")"
-                : (u.operation() == UnaryOp.NOT ? "!" : "-") + "(" + operand + ")");
+                ? "java.lang.Math.negateExact(" + operand.value() + ")"
+                : (u.operation() == UnaryOp.NOT ? "!" : "-") + "(" + operand.value() + ")");
       }
       case Binary b -> binary(b);
       default -> throw new IllegalStateException("Unchecked expression " + expr.getClass());
     };
   }
 
-  private String map(MapLiteral map) {
+  private Emitted recordValue(Expression expr, List<FieldInit> fields, String base) {
+    Map<String, String> values = new HashMap<>();
+    for (FieldInit field : fields) {
+      Emitted value = expression(field.value());
+      if (value.diverged()) {
+        return DIVERGED;
+      }
+      values.put(field.name().value(), value.value());
+    }
+    if (!(checked.target(expr) instanceof Checked.Target.Record(var module, Struct s))) {
+      throw new IllegalStateException("Unexpected record target " + expr);
+    }
+    String args =
+        s.fields().stream()
+            .map(p -> values.getOrDefault(p.name().value(), base + "." + id(p.name()) + "()"))
+            .collect(Collectors.joining(", "));
+    return store(expr, "new " + qualify(module, s.name().value()) + "(" + args + ")");
+  }
+
+  private Emitted map(MapLiteral map) {
     if (map.entries().isEmpty()) {
       return store(map, "new tlang.runtime.TMap<>(java.util.Map.of())");
     }
@@ -484,19 +503,41 @@ final class JavaEmitter {
         map.span(),
         "var " + entries + " = new java.util.LinkedHashMap" + generics(checked.type(map)) + "();");
     for (MapLiteral.Entry entry : map.entries()) {
-      String key = expression(entry.key());
-      String value = expression(entry.value());
-      line(map.span(), entries + ".put(" + key + ", " + value + ");");
+      Emitted key = expression(entry.key());
+      if (key.diverged()) {
+        return DIVERGED;
+      }
+      Emitted value = expression(entry.value());
+      if (value.diverged()) {
+        return DIVERGED;
+      }
+      line(map.span(), entries + ".put(" + key.value() + ", " + value.value() + ");");
     }
     return store(map, "new tlang.runtime.TMap<>(" + entries + ")");
   }
 
-  private String invoke(Expression expr, List<Expression> arguments, Span span) {
-    String args = arguments.stream().map(this::expression).collect(Collectors.joining(", "));
+  private Emitted arguments(List<Expression> arguments) {
+    var values = new StringJoiner(", ");
+    for (Expression arg : arguments) {
+      Emitted value = expression(arg);
+      if (value.diverged()) {
+        return DIVERGED;
+      }
+      values.add(value.value());
+    }
+    return new Emitted(values.toString());
+  }
+
+  private Emitted invoke(Expression expr, List<Expression> arguments, Span span) {
+    Emitted values = arguments(arguments);
+    if (values.diverged()) {
+      return DIVERGED;
+    }
+    String args = values.value();
     return switch (checked.target(expr)) {
       case Checked.Target.Panic() -> {
         line(span, "throw new tlang.runtime.TPanicException(" + args + ");");
-        yield "tlang.runtime.Unit.INSTANCE";
+        yield DIVERGED;
       }
       case Checked.Target.Std(var fn) -> store(expr, fn.javaTarget() + "(" + args + ")");
       case Checked.Target.Function(var module, var name) ->
@@ -506,136 +547,115 @@ final class JavaEmitter {
     };
   }
 
-  private String construct(Expression expr, Type owner, String name, String args) {
+  private Emitted construct(Expression expr, Type owner, String name, String args) {
     return store(expr, "new " + variant(owner, name) + "(" + args + ")");
   }
 
-  private String constructRecord(Expression expr, String module, Struct s, String args) {
-    return store(expr, "new " + qualify(module, s.name().value()) + "(" + args + ")");
-  }
-
   private Emitted block(Block block) {
-    String value = "tlang.runtime.Unit.INSTANCE";
+    Emitted value = UNIT;
     for (Expression item : block.items()) {
       value = expression(item);
-      if (checked.type(item).equals(Type.NEVER)) {
-        return new Emitted(value, true);
+      if (value.diverged()) {
+        break;
       }
     }
-    return new Emitted(value, false);
+    return value;
   }
 
-  private void assign(String result, Expression body) {
+  private void emitReturn(Span span, Emitted value) {
+    if (!value.diverged()) {
+      line(span, "return " + value.value() + ";");
+    }
+  }
+
+  private String declareResult(Expression expr) {
+    Type type = checked.type(expr);
+    if (type.equals(Type.NEVER)) {
+      return "";
+    }
+    String result = local();
+    line(expr.span(), java(type) + " " + result + ";");
+    return result;
+  }
+
+  private boolean assign(String result, Expression body) {
     indent++;
-    emitBranch(result, body);
+    boolean diverged = emitBranch(result, body);
     indent--;
+    return diverged;
   }
 
   private boolean emitBranch(String result, Expression body) {
-    boolean never = checked.type(body).equals(Type.NEVER);
-    if (body instanceof Block b) {
-      Emitted emitted = block(b);
-      if (emitted.diverged() || never) {
-        return true;
-      }
-      if (result != null) {
-        line(b.span(), result + " = " + emitted.value() + ";");
-      }
-      return false;
+    Emitted value = body instanceof Block b ? block(b) : expression(body);
+    if (!value.diverged()) {
+      line(body.span(), result + " = " + value.value() + ";");
     }
-    String value = expression(body);
-    if (never) {
-      return true;
-    }
-    if (result != null) {
-      line(body.span(), result + " = " + value + ";");
-    }
-    return false;
+    return value.diverged();
   }
 
-  private void emitArmBody(String result, Expression body, String breakLabel) {
-    indent++;
-    boolean diverged = emitBranch(result, body);
-    if (!diverged && breakLabel != null) {
-      line("break " + breakLabel + ";");
-    }
-    indent--;
+  private String pattern(Type subject, Match.Arm arm) {
+    String name = arm.variant().value();
+    String args =
+        arm.bindings().stream().map(t -> "var " + localName(t)).collect(Collectors.joining(", "));
+    return variant(subject, name.substring(name.lastIndexOf('.') + 1)) + "(" + args + ")";
   }
 
-  private String match(Match m) {
-    Type type = checked.type(m);
-    boolean never = type.equals(Type.NEVER);
-    String result = null;
-    if (!never) {
-      result = local();
-      line(m.span(), java(type) + " " + result + ";");
+  private Emitted match(Match m) {
+    Emitted target = expression(m.subject());
+    if (target.diverged()) {
+      return DIVERGED;
     }
+    String result = declareResult(m);
     Type subject = checked.type(m.subject());
     if (m.arms().stream().anyMatch(arm -> arm.guard().isPresent())) {
-      return guardedMatch(m, subject, result);
+      return guardedMatch(m, subject, target.value(), result);
     }
-    line(m.span(), "switch (" + expression(m.subject()) + ") {");
+    line(m.span(), "switch (" + target.value() + ") {");
     indent++;
+    boolean diverged = true;
     for (Match.Arm arm : m.arms()) {
-      String rawName = arm.variant().value();
-      String name = simpleVariant(rawName);
-      String args =
-          arm.bindings().stream()
-              .map(t -> "var " + (t.value().equals("_") ? local() : id(t)))
-              .collect(Collectors.joining(", "));
       String label =
-          rawName.equals("_") ? "default" : "case " + variant(subject, name) + "(" + args + ")";
+          arm.variant().value().equals("_") ? "default" : "case " + pattern(subject, arm);
       line(arm.variant().span(), label + " -> {");
-      assign(result, arm.body());
+      diverged &= assign(result, arm.body());
       line("}");
     }
     indent--;
     line("}");
-    return result == null ? "tlang.runtime.Unit.INSTANCE" : result;
+    return diverged ? DIVERGED : new Emitted(result);
   }
 
-  private String guardedMatch(Match m, Type subject, String result) {
+  private Emitted guardedMatch(Match m, Type subject, String target, String result) {
     String label = "match" + local();
-    String target = expression(m.subject());
     line(m.span(), label + ": {");
     indent++;
     boolean fellThrough = true;
+    boolean diverged = true;
     for (Match.Arm arm : m.arms()) {
-      String rawName = arm.variant().value();
-      String name = simpleVariant(rawName);
-      if (rawName.equals("_")) {
+      boolean wildcard = arm.variant().value().equals("_");
+      String test = wildcard ? "" : "if (" + target + " instanceof " + pattern(subject, arm) + ") ";
+      line(arm.variant().span(), test + "{");
+      indent++;
+      Emitted guard = arm.guard().map(this::expression).orElse(UNIT);
+      if (!guard.diverged()) {
         if (arm.guard().isPresent()) {
-          line(arm.variant().span(), "{");
+          line(arm.guard().get().span(), "if (" + guard.value() + ") {");
           indent++;
-          String cond = expression(arm.guard().get());
-          line(arm.guard().get().span(), "if (" + cond + ") {");
-          emitArmBody(result, arm.body(), label);
-          line("}");
+        }
+        if (!emitBranch(result, arm.body())) {
+          diverged = false;
+          line("break " + label + ";");
+        }
+        if (arm.guard().isPresent()) {
           indent--;
           line("}");
-        } else {
-          emitArmBody(result, arm.body(), null);
-          fellThrough = false;
         }
-      } else {
-        String args =
-            arm.bindings().stream()
-                .map(t -> "var " + (t.value().equals("_") ? local() : id(t)))
-                .collect(Collectors.joining(", "));
-        line(
-            arm.variant().span(),
-            "if (" + target + " instanceof " + variant(subject, name) + "(" + args + ")) {");
-        indent++;
-        if (arm.guard().isPresent()) {
-          String cond = expression(arm.guard().get());
-          line(arm.guard().get().span(), "if (" + cond + ") {");
-          emitArmBody(result, arm.body(), label);
-          line("}");
-        } else {
-          emitArmBody(result, arm.body(), label);
-        }
-        indent--;
-        line("}");
+      }
+      indent--;
+      line("}");
+      if (wildcard && (arm.guard().isEmpty() || guard.diverged())) {
+        fellThrough = false;
+        break;
       }
     }
     if (fellThrough) {
@@ -643,13 +663,17 @@ final class JavaEmitter {
     }
     indent--;
     line("}");
-    return result == null ? "tlang.runtime.Unit.INSTANCE" : result;
+    return diverged ? DIVERGED : new Emitted(result);
   }
 
-  private String propagate(Propagate p) {
+  private Emitted propagate(Propagate p) {
     Type type = checked.type(p.operand());
     boolean option = type.name().equals("Option");
-    String operand = expression(p.operand());
+    Emitted value = expression(p.operand());
+    if (value.diverged()) {
+      return DIVERGED;
+    }
+    String operand = value.value();
     String ok = local();
     line(
         p.span(),
@@ -675,147 +699,24 @@ final class JavaEmitter {
     return store(p, ok + ".value()");
   }
 
-  private static String simpleVariant(String rawName) {
-    if (rawName.equals("_")) {
-      return rawName;
+  private Emitted binary(Binary b) {
+    Emitted lhs = expression(b.left());
+    if (lhs.diverged()) {
+      return DIVERGED;
     }
-    return rawName.substring(rawName.lastIndexOf('.') + 1);
-  }
-
-  private List<Declaration.Const> orderedConstants(List<Declaration.Const> constants) {
-    var byName = new HashMap<String, Declaration.Const>();
-    for (Declaration.Const c : constants) {
-      byName.put(c.name().value(), c);
-    }
-    var result = new ArrayList<Declaration.Const>();
-    var done = new java.util.HashSet<String>();
-    var visiting = new java.util.HashSet<String>();
-    for (Declaration.Const c : constants) {
-      visitConstant(c, byName, result, done, visiting);
-    }
-    return result;
-  }
-
-  private void visitConstant(
-      Declaration.Const current,
-      Map<String, Declaration.Const> byName,
-      List<Declaration.Const> result,
-      java.util.Set<String> done,
-      java.util.Set<String> visiting) {
-    String name = current.name().value();
-    if (done.contains(name) || !visiting.add(name)) {
-      return;
-    }
-    var deps = new java.util.HashSet<String>();
-    collectConstants(current.value(), deps);
-    for (var entry : byName.entrySet()) {
-      if (deps.contains(entry.getKey()) && !entry.getKey().equals(name)) {
-        visitConstant(entry.getValue(), byName, result, done, visiting);
-      }
-    }
-    visiting.remove(name);
-    done.add(name);
-    result.add(current);
-  }
-
-  private void collectConstants(Expression expr, java.util.Set<String> deps) {
-    if (checked.targets().get(expr) instanceof Checked.Target.Const(var module, var name)
-        && module.equals(currentModule)) {
-      deps.add(name);
-    }
-    switch (expr) {
-      case Literal ignored -> {}
-      case Name ignored -> {}
-      case ErrorExpression ignored -> {}
-      case Unary u -> collectConstants(u.expression(), deps);
-      case Binary b -> {
-        collectConstants(b.left(), deps);
-        collectConstants(b.right(), deps);
-      }
-      case Paren p -> collectConstants(p.expression(), deps);
-      case Member m -> collectConstants(m.target(), deps);
-      case Call c -> {
-        collectConstants(c.callee(), deps);
-        for (Expression arg : c.arguments()) {
-          collectConstants(arg, deps);
-        }
-      }
-      case Propagate p -> collectConstants(p.operand(), deps);
-      case Pipe p -> {
-        collectConstants(p.input(), deps);
-        collectConstants(p.step(), deps);
-      }
-      case ListLiteral l -> {
-        for (Expression element : l.elements()) {
-          collectConstants(element, deps);
-        }
-      }
-      case MapLiteral m -> {
-        for (MapLiteral.Entry entry : m.entries()) {
-          collectConstants(entry.key(), deps);
-          collectConstants(entry.value(), deps);
-        }
-      }
-      case RecordLiteral r -> {
-        collectConstants(r.type(), deps);
-        for (FieldInit field : r.fields()) {
-          collectConstants(field.value(), deps);
-        }
-      }
-      case Update u -> {
-        collectConstants(u.target(), deps);
-        for (FieldInit field : u.fields()) {
-          collectConstants(field.value(), deps);
-        }
-      }
-      case InterpolatedString s -> {
-        for (InterpolatedString.Part part : s.parts()) {
-          if (part instanceof InterpolatedString.Embedded embedded) {
-            collectConstants(embedded.expression(), deps);
-          }
-        }
-      }
-      case Block b -> {
-        for (Expression item : b.items()) {
-          collectConstants(item, deps);
-        }
-      }
-      case Binding b -> collectConstants(b.value(), deps);
-      case Assign a -> collectConstants(a.value(), deps);
-      case ForLoop f -> {
-        collectConstants(f.iterable(), deps);
-        collectConstants(f.body(), deps);
-      }
-      case WhileLoop w -> {
-        collectConstants(w.condition(), deps);
-        collectConstants(w.body(), deps);
-      }
-      case Return r -> r.value().ifPresent(v -> collectConstants(v, deps));
-      case Match m -> {
-        collectConstants(m.subject(), deps);
-        for (Match.Arm arm : m.arms()) {
-          arm.guard().ifPresent(g -> collectConstants(g, deps));
-          collectConstants(arm.body(), deps);
-        }
-      }
-      case Conditional c -> {
-        collectConstants(c.condition(), deps);
-        collectConstants(c.thenBranch(), deps);
-        collectConstants(c.elseBranch(), deps);
-      }
-    }
-  }
-
-  private String binary(Binary b) {
-    String left = expression(b.left());
+    String left = lhs.value();
     if (b.operation() == BinaryOp.AND || b.operation() == BinaryOp.OR) {
-      String result = store(b, left);
-      line(b.span(), "if (" + (b.operation() == BinaryOp.OR ? "!" : "") + result + ") {");
-      assign(result, b.right());
+      Emitted result = store(b, left);
+      line(b.span(), "if (" + (b.operation() == BinaryOp.OR ? "!" : "") + result.value() + ") {");
+      assign(result.value(), b.right());
       line("}");
       return result;
     }
-    String right = expression(b.right());
+    Emitted rhs = expression(b.right());
+    if (rhs.diverged()) {
+      return DIVERGED;
+    }
+    String right = rhs.value();
     String args = "(" + left + ", " + right + ")";
     boolean exact = checked.type(b.left()).equals(Type.INT);
     return store(

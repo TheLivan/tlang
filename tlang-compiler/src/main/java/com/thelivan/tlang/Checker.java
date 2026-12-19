@@ -20,7 +20,6 @@ import static com.thelivan.tlang.diag.ErrorCode.E205_UNREACHABLE_ARM;
 import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
 import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
-import static com.thelivan.tlang.diag.ErrorCode.E210_NOT_HASHABLE;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 import static com.thelivan.tlang.diag.ErrorCode.E304_ASSIGN_TO_IMMUTABLE;
 
@@ -75,7 +74,9 @@ import java.util.Set;
 
 final class Checker {
   private final Symbols symbols;
+  private final CollectionCalls collections;
   private final boolean build;
+  private final ConstantOrder constants = new ConstantOrder();
   private final Problems problems;
   private final Map<Expression, Type> types = new IdentityHashMap<>();
   private final Map<Expression, Checked.Target> targets = new IdentityHashMap<>();
@@ -87,6 +88,7 @@ final class Checker {
   private int depth;
 
   Checker(Symbols symbols, Problems problems, boolean build) {
+    this.collections = new CollectionCalls(symbols, problems, this::check);
     this.build = build;
     this.symbols = symbols;
     this.problems = problems;
@@ -118,7 +120,7 @@ final class Checker {
     function = null;
     constant = null;
     symbols.checkUnusedImports();
-    return new Checked(types, targets);
+    return new Checked(types, targets, constants.sorted(symbols.declarations, problems));
   }
 
   private void bind(Token token, Type type, boolean isMutable) {
@@ -184,11 +186,11 @@ final class Checker {
               }
               value = check(a.value(), type);
             }
-            targets.put(a, new Checked.Target.Local(name));
+            targets.put(a, new Checked.Target.Local(name, mutable.contains(name)));
             yield value.equals(NEVER) ? NEVER : UNIT;
           }
           case ForLoop loop -> {
-            Type element = listElement(loop.iterable(), UNKNOWN);
+            Type element = collections.listElement(loop.iterable(), UNKNOWN);
             var outer = new HashSet<>(locals.keySet());
             bind(loop.variable(), element, false);
             check(loop.body(), UNIT);
@@ -201,7 +203,13 @@ final class Checker {
             yield UNIT;
           }
           case Return ret -> {
-            Type result = function == null ? UNIT : symbols.type(function.result());
+            if (function == null) {
+              problems.error(
+                  E004_SYNTAX_ERROR, ret.span(), "Cannot return from a constant initializer");
+              ret.value().ifPresent(value -> check(value, UNKNOWN));
+              yield NEVER;
+            }
+            Type result = symbols.type(function.result());
             if (ret.value().isPresent()) {
               check(ret.value().get(), result);
             } else {
@@ -210,8 +218,8 @@ final class Checker {
             yield NEVER;
           }
           case Literal literal -> literal(literal);
-          case ListLiteral list -> list(list, expected);
-          case MapLiteral map -> map(map, expected);
+          case ListLiteral list -> collections.list(list, expected);
+          case MapLiteral map -> collections.map(map, expected);
           case InterpolatedString string -> {
             for (var part : string.parts()) {
               if (part instanceof InterpolatedString.Embedded embedded) {
@@ -226,11 +234,14 @@ final class Checker {
             String name = n.identifier().value();
             unused.remove(name);
             if (locals.containsKey(name)) {
-              targets.put(n, new Checked.Target.Local(name));
+              targets.put(n, new Checked.Target.Local(name, mutable.contains(name)));
               yield locals.get(name);
             }
             ConstRef ref = constant(name);
             if (ref != null) {
+              if (ref.module().equals(symbols.module)) {
+                constants.reference(function == null ? constant : function, name);
+              }
               targets.put(n, new Checked.Target.Const(ref.module(), name));
               yield ref.owner().type(ref.declaration().type());
             }
@@ -328,21 +339,6 @@ final class Checker {
             });
   }
 
-  private Type list(ListLiteral list, Type expected) {
-    Type element = expected.name().equals("List") ? expected.arguments().getFirst() : UNKNOWN;
-    if (list.elements().isEmpty() && element.equals(UNKNOWN)) {
-      problems.error(E201_TYPE_ANNOTATION_NEEDED, list.span(), "Provide a type for the empty list");
-      return UNKNOWN;
-    }
-    for (Expression item : list.elements()) {
-      Type actual = check(item, element);
-      if (element.equals(UNKNOWN)) {
-        element = actual;
-      }
-    }
-    return listType(element);
-  }
-
   private Type literal(Literal literal) {
     return switch (literal.token().kind()) {
       case BOOL -> BOOL;
@@ -364,7 +360,7 @@ final class Checker {
     Type left = check(b.left(), UNKNOWN);
     if (left.equals(STR) && b.operation() == BinaryOp.ADD) {
       Type right = check(b.right(), UNKNOWN);
-      if (!right.equals(UNKNOWN) && !right.equals(STR)) {
+      if (!right.equals(UNKNOWN) && !right.equals(NEVER) && !right.equals(STR)) {
         problems.report(
             E209_IMPLICIT_STR_CONCAT,
             b.right().span(),
@@ -375,6 +371,10 @@ final class Checker {
             new SuggestedFix("Use string interpolation", interpolationFix(b)));
       }
       return STR;
+    }
+    if (left.equals(NEVER)) {
+      check(b.right(), UNKNOWN);
+      return NEVER;
     }
     check(b.right(), left);
     return switch (b.operation()) {
@@ -427,15 +427,15 @@ final class Checker {
     return null;
   }
 
-  private EnumRef enumType(Token name) {
-    if (symbols.declarations.get(name.value()) instanceof Sum sum) {
+  private EnumRef enumType(String name) {
+    if (symbols.declarations.get(name) instanceof Sum sum) {
       return new EnumRef(symbols.module, symbols, sum);
     }
-    Symbols.Imported imported = symbols.imported(name.value());
+    Symbols.Imported imported = symbols.imported(name);
     if (imported != null && !imported.qualified()) {
       Symbols target = symbols.project.get(imported.module());
-      if (target != null && target.declarations.get(name.value()) instanceof Sum sum) {
-        symbols.useImport(name.value());
+      if (target != null && target.declarations.get(name) instanceof Sum sum) {
+        symbols.useImport(name);
         return new EnumRef(imported.module(), target, sum);
       }
     }
@@ -453,6 +453,9 @@ final class Checker {
       effect(span, displayName);
     }
     arguments(span, args, owner.types(f.parameters()));
+    if (owner.module.equals(symbols.module)) {
+      constants.reference(function == null ? constant : function, f.name().value());
+    }
     targets.put(expr, new Checked.Target.Function(owner.module, f.name().value()));
     return owner.type(f.result());
   }
@@ -551,341 +554,9 @@ final class Checker {
         arguments(span, args, params);
         yield result;
       }
-      case Stdlib.Signature.ListGeneric list -> listCall(span, args, list, expected);
-      case Stdlib.Signature.MapGeneric map -> mapCall(span, args, map, expected);
-      case Stdlib.Signature.SetGeneric set -> setCall(span, args, set, expected);
-    };
-  }
-
-  private static Type listType(Type element) {
-    return element.equals(UNKNOWN) ? UNKNOWN : new Type("List", List.of(element));
-  }
-
-  private static Type optionType(Type element) {
-    return element.equals(UNKNOWN) ? UNKNOWN : new Type("Option", List.of(element));
-  }
-
-  private static Type mapType(Type key, Type value) {
-    return key.equals(UNKNOWN) || value.equals(UNKNOWN)
-        ? UNKNOWN
-        : new Type("Map", List.of(key, value));
-  }
-
-  private static Type setType(Type element) {
-    return element.equals(UNKNOWN) ? UNKNOWN : new Type("Set", List.of(element));
-  }
-
-  private static boolean isEmptyList(Expression expr) {
-    while (expr instanceof Paren paren) {
-      expr = paren.expression();
-    }
-    return expr instanceof ListLiteral list && list.elements().isEmpty();
-  }
-
-  private static boolean isEmptyMap(Expression expr) {
-    while (expr instanceof Paren paren) {
-      expr = paren.expression();
-    }
-    if (expr instanceof MapLiteral map) {
-      return map.entries().isEmpty();
-    }
-    return expr instanceof Call call
-        && Symbols.path(call.callee()).equals("map.empty")
-        && call.arguments().isEmpty();
-  }
-
-  private static boolean isEmptySet(Expression expr) {
-    while (expr instanceof Paren paren) {
-      expr = paren.expression();
-    }
-    return expr instanceof Call call
-        && Symbols.path(call.callee()).equals("set.empty")
-        && call.arguments().isEmpty();
-  }
-
-  private Type map(MapLiteral map, Type expected) {
-    boolean hint = expected.name().equals("Map");
-    Type keyType = hint ? expected.arguments().getFirst() : UNKNOWN;
-    Type valueType = hint ? expected.arguments().getLast() : UNKNOWN;
-    if (map.entries().isEmpty() && keyType.equals(UNKNOWN)) {
-      problems.error(E201_TYPE_ANNOTATION_NEEDED, map.span(), "Provide a type for the empty map");
-      return UNKNOWN;
-    }
-    for (MapLiteral.Entry entry : map.entries()) {
-      Type key = check(entry.key(), keyType);
-      if (keyType.equals(UNKNOWN)) {
-        keyType = key;
-      }
-      Type value = check(entry.value(), valueType);
-      if (valueType.equals(UNKNOWN)) {
-        valueType = value;
-      }
-    }
-    if (!map.entries().isEmpty() && !keyType.equals(UNKNOWN) && !symbols.isHashable(keyType)) {
-      problems.error(
-          E210_NOT_HASHABLE,
-          map.entries().getFirst().key().span(),
-          "Type '" + keyType + "' is not Hashable");
-    }
-    return mapType(keyType, valueType);
-  }
-
-  private Type listElement(Expression expr, Type expectedList) {
-    Type actual = check(expr, expectedList);
-    if (actual.equals(UNKNOWN)) {
-      return UNKNOWN;
-    }
-    if (actual.name().equals("List")) {
-      return actual.arguments().getFirst();
-    }
-    if (expectedList.equals(UNKNOWN)) {
-      problems.report(
-          E202_TYPE_MISMATCH,
-          expr.span(),
-          "Expected List[T], found " + actual,
-          "List[T]",
-          actual.toString(),
-          List.of());
-    }
-    return UNKNOWN;
-  }
-
-  private Type listCall(
-      Span span, List<Expression> args, Stdlib.Signature.ListGeneric kind, Type expected) {
-    boolean query =
-        kind == Stdlib.Signature.ListGeneric.LEN || kind == Stdlib.Signature.ListGeneric.IS_EMPTY;
-    if (!problems.arity(span, query ? 1 : 2, args.size())) {
-      for (Expression arg : args) {
-        if (!isEmptyList(arg)) {
-          check(arg, UNKNOWN);
-        }
-      }
-      return UNKNOWN;
-    }
-    Expression xs = args.getFirst();
-    if (query) {
-      listElement(xs, UNKNOWN);
-      return kind == Stdlib.Signature.ListGeneric.LEN ? INT : BOOL;
-    }
-
-    Expression other = args.getLast();
-    if (kind == Stdlib.Signature.ListGeneric.GET) {
-      Type hint =
-          expected.name().equals("Option") ? listType(expected.arguments().getFirst()) : UNKNOWN;
-      Type element = listElement(xs, hint);
-      check(other, INT);
-      return hint.equals(UNKNOWN) ? optionType(element) : expected;
-    }
-
-    boolean concat = kind == Stdlib.Signature.ListGeneric.CONCAT;
-    Type hint = expected.name().equals("List") ? expected : UNKNOWN;
-    // With no result type, push([], value) and concat([], ys) can infer T from the right.
-    if (hint.equals(UNKNOWN) && isEmptyList(xs) && !(concat && isEmptyList(other))) {
-      Type element = concat ? listElement(other, UNKNOWN) : check(other, UNKNOWN);
-      Type inferred = listType(element);
-      if (!inferred.equals(UNKNOWN)) {
-        check(xs, inferred);
-      }
-      return inferred;
-    }
-
-    Type element = listElement(xs, hint);
-    if (!concat) {
-      check(other, element);
-    } else if (!element.equals(UNKNOWN) || !isEmptyList(other)) {
-      listElement(other, listType(element));
-    }
-    return hint.equals(UNKNOWN) ? listType(element) : hint;
-  }
-
-  private Type mapValue(Expression expr, Type expectedMap) {
-    Type actual = check(expr, expectedMap);
-    if (actual.equals(UNKNOWN)) {
-      return UNKNOWN;
-    }
-    if (actual.name().equals("Map")) {
-      return actual;
-    }
-    if (expectedMap.equals(UNKNOWN)) {
-      problems.report(
-          E202_TYPE_MISMATCH,
-          expr.span(),
-          "Expected Map[K, V], found " + actual,
-          "Map[K, V]",
-          actual.toString(),
-          List.of());
-    }
-    return UNKNOWN;
-  }
-
-  private Type mapCall(
-      Span span, List<Expression> args, Stdlib.Signature.MapGeneric kind, Type expected) {
-    int arity =
-        switch (kind) {
-          case EMPTY -> 0;
-          case LEN, KEYS, VALUES -> 1;
-          case GET, REMOVE, CONTAINS_KEY -> 2;
-          case PUT -> 3;
-        };
-    if (!problems.arity(span, arity, args.size())) {
-      for (Expression arg : args) {
-        if (!isEmptyMap(arg)) {
-          check(arg, UNKNOWN);
-        }
-      }
-      return UNKNOWN;
-    }
-    if (kind == Stdlib.Signature.MapGeneric.EMPTY) {
-      if (!expected.name().equals("Map")) {
-        problems.error(E201_TYPE_ANNOTATION_NEEDED, span, "Provide a type for the empty map");
-        return UNKNOWN;
-      }
-      return expected;
-    }
-    if (kind == Stdlib.Signature.MapGeneric.PUT) {
-      return putCall(args, expected);
-    }
-    Type hint =
-        expected.name().equals("Map") && kind == Stdlib.Signature.MapGeneric.REMOVE
-            ? expected
-            : UNKNOWN;
-    Type map = mapValue(args.getFirst(), hint);
-    Type key = map.name().equals("Map") ? map.arguments().getFirst() : UNKNOWN;
-    Type value = map.name().equals("Map") ? map.arguments().getLast() : UNKNOWN;
-    return switch (kind) {
-      case LEN -> INT;
-      case KEYS -> listType(key);
-      case VALUES -> listType(value);
-      case GET -> {
-        check(args.get(1), key);
-        yield optionType(value);
-      }
-      case REMOVE -> {
-        check(args.get(1), key);
-        yield hint.equals(UNKNOWN) ? mapType(key, value) : hint;
-      }
-      case CONTAINS_KEY -> {
-        check(args.get(1), key);
-        yield BOOL;
-      }
-      case EMPTY, PUT -> throw new IllegalStateException("Handled above");
-    };
-  }
-
-  private Type putCall(List<Expression> args, Type expected) {
-    Type expectedMap = expected.name().equals("Map") ? expected : UNKNOWN;
-    Expression mapExpr = args.getFirst();
-    Expression keyExpr = args.get(1);
-    Expression valueExpr = args.get(2);
-    if (expectedMap.equals(UNKNOWN) && isEmptyMap(mapExpr)) {
-      Type key = check(keyExpr, UNKNOWN);
-      Type value = check(valueExpr, UNKNOWN);
-      if (!key.equals(UNKNOWN) && !symbols.isHashable(key)) {
-        problems.error(E210_NOT_HASHABLE, keyExpr.span(), "Type '" + key + "' is not Hashable");
-      }
-      Type map = mapType(key, value);
-      if (!map.equals(UNKNOWN)) {
-        check(mapExpr, map);
-      }
-      return map;
-    }
-    Type map = mapValue(mapExpr, expectedMap);
-    Type key = map.name().equals("Map") ? map.arguments().getFirst() : UNKNOWN;
-    Type value = map.name().equals("Map") ? map.arguments().getLast() : UNKNOWN;
-    check(keyExpr, key);
-    check(valueExpr, value);
-    return expectedMap.equals(UNKNOWN) ? mapType(key, value) : expectedMap;
-  }
-
-  private Type setValue(Expression expr, Type expectedSet) {
-    Type actual = check(expr, expectedSet);
-    if (actual.equals(UNKNOWN)) {
-      return UNKNOWN;
-    }
-    if (actual.name().equals("Set")) {
-      return actual;
-    }
-    if (expectedSet.equals(UNKNOWN)) {
-      problems.report(
-          E202_TYPE_MISMATCH,
-          expr.span(),
-          "Expected Set[T], found " + actual,
-          "Set[T]",
-          actual.toString(),
-          List.of());
-    }
-    return UNKNOWN;
-  }
-
-  private Type setCall(
-      Span span, List<Expression> args, Stdlib.Signature.SetGeneric kind, Type expected) {
-    int arity =
-        switch (kind) {
-          case EMPTY -> 0;
-          case OF, LEN, TO_LIST -> 1;
-          case ADD, REMOVE, CONTAINS -> 2;
-        };
-    if (!problems.arity(span, arity, args.size())) {
-      for (Expression arg : args) {
-        if (!isEmptyMap(arg) && !isEmptyList(arg) && !isEmptySet(arg)) {
-          check(arg, UNKNOWN);
-        }
-      }
-      return UNKNOWN;
-    }
-    if (kind == Stdlib.Signature.SetGeneric.EMPTY) {
-      if (!expected.name().equals("Set")) {
-        problems.error(E201_TYPE_ANNOTATION_NEEDED, span, "Provide a type for the empty set");
-        return UNKNOWN;
-      }
-      return expected;
-    }
-    if (kind == Stdlib.Signature.SetGeneric.OF) {
-      Expression xs = args.getFirst();
-      Type hint =
-          expected.name().equals("Set")
-              ? new Type("List", List.of(expected.arguments().getFirst()))
-              : UNKNOWN;
-      Type element = listElement(xs, hint);
-      if (!element.equals(UNKNOWN) && !symbols.isHashable(element)) {
-        problems.error(E210_NOT_HASHABLE, xs.span(), "Type '" + element + "' is not Hashable");
-      }
-      return expected.name().equals("Set") ? expected : setType(element);
-    }
-    Type hint =
-        expected.name().equals("Set")
-                && (kind == Stdlib.Signature.SetGeneric.ADD
-                    || kind == Stdlib.Signature.SetGeneric.REMOVE)
-            ? expected
-            : UNKNOWN;
-    Expression setExpr = args.getFirst();
-    if (kind == Stdlib.Signature.SetGeneric.ADD && hint.equals(UNKNOWN) && isEmptySet(setExpr)) {
-      Expression valueExpr = args.get(1);
-      Type element = check(valueExpr, UNKNOWN);
-      if (!element.equals(UNKNOWN) && !symbols.isHashable(element)) {
-        problems.error(
-            E210_NOT_HASHABLE, valueExpr.span(), "Type '" + element + "' is not Hashable");
-      }
-      Type set = setType(element);
-      if (!set.equals(UNKNOWN)) {
-        check(setExpr, set);
-      }
-      return set;
-    }
-    Type set = setValue(setExpr, hint);
-    Type element = set.name().equals("Set") ? set.arguments().getFirst() : UNKNOWN;
-    return switch (kind) {
-      case LEN -> INT;
-      case TO_LIST -> listType(element);
-      case CONTAINS -> {
-        check(args.get(1), element);
-        yield BOOL;
-      }
-      case ADD, REMOVE -> {
-        check(args.get(1), element);
-        yield hint.equals(UNKNOWN) ? setType(element) : hint;
-      }
-      case EMPTY, OF -> throw new IllegalStateException("Handled above");
+      case Stdlib.Signature.ListGeneric list -> collections.listCall(span, args, list, expected);
+      case Stdlib.Signature.MapGeneric map -> collections.mapCall(span, args, map, expected);
+      case Stdlib.Signature.SetGeneric set -> collections.setCall(span, args, set, expected);
     };
   }
 
@@ -956,7 +627,7 @@ final class Checker {
           }
           return problems.unknown(second, List.of());
         }
-        EnumRef ref = enumType(first);
+        EnumRef ref = enumType(first.value());
         if (ref != null) {
           return constructVariant(m, ref, second, List.of(), m.span());
         }
@@ -975,13 +646,6 @@ final class Checker {
             return constructVariant(
                 m, new EnumRef(moduleName, target, sum), parts.get(2), List.of(), m.span());
           }
-          if (decl != null) {
-            if (!decl.exported()) {
-              symbols.reportPrivate(parts.get(1), moduleName);
-            }
-          }
-          return problems.unknown(
-              parts.get(1), target == null ? List.of() : target.declarations.keySet());
         }
       }
     }
@@ -1019,7 +683,7 @@ final class Checker {
       String required = name.equals("Some") || name.equals("None") ? "Option" : "Result";
       if (expected.equals(UNKNOWN)) {
         if (name.equals("Some") && args.size() == 1) {
-          Type result = optionType(check(args.getFirst(), UNKNOWN));
+          Type result = Type.optionType(check(args.getFirst(), UNKNOWN));
           if (!result.equals(UNKNOWN)) {
             targets.put(expr, new Checked.Target.Variant(result, name));
           }
@@ -1043,7 +707,7 @@ final class Checker {
     }
     List<Token> parts = Symbols.parts(target);
     if (parts.size() == 2) {
-      EnumRef ref = enumType(parts.get(0));
+      EnumRef ref = enumType(parts.get(0).value());
       if (ref != null) {
         return constructVariant(expr, ref, parts.get(1), args, span);
       }
@@ -1200,7 +864,7 @@ final class Checker {
 
   private String matchKey(Type subject, Token arm) {
     String raw = arm.value();
-    if (subject.name().equals("Option") || subject.name().equals("Result")) {
+    if (subject.module().isEmpty()) {
       return raw;
     }
     String[] segments = raw.split("\\.");
@@ -1211,7 +875,24 @@ final class Checker {
         return segments[1] + "." + segments[2];
       }
     }
-    return raw;
+    if (segments.length == 2 && segments[0].equals(subject.name())) {
+      EnumRef ref = enumType(segments[0]);
+      if (ref != null && ref.module().equals(subject.module())) {
+        return raw;
+      }
+    }
+    return "";
+  }
+
+  private String patternPrefix(Type subject) {
+    if (subject.module().isEmpty() || subject.module().equals(symbols.module)) {
+      return "";
+    }
+    Symbols.Imported direct = symbols.imported(subject.name());
+    if (direct != null && !direct.qualified() && direct.module().equals(subject.module())) {
+      return "";
+    }
+    return subject.module().substring(subject.module().lastIndexOf('.') + 1) + ".";
   }
 
   private Type match(Match m, Type expected) {
@@ -1233,7 +914,9 @@ final class Checker {
       boolean wildcard = rawName.equals("_");
       String name = wildcard ? rawName : matchKey(subject, arm.variant());
       if (!wildcard && !variants.containsKey(name)) {
-        problems.unknown(arm.variant(), variants.keySet());
+        String prefix = patternPrefix(subject);
+        problems.unknown(
+            arm.variant(), variants.keySet().stream().map(key -> prefix + key).toList());
         continue;
       }
       boolean guarded = arm.guard().isPresent();
@@ -1272,13 +955,15 @@ final class Checker {
       result = NEVER;
     }
     if (!remaining.isEmpty()) {
-      String missing = String.join(", ", remaining);
+      String prefix = patternPrefix(subject);
+      List<String> candidates = remaining.stream().map(key -> prefix + key).toList();
+      String missing = String.join(", ", candidates);
       Span end = m.span();
       int col = end.endCol() - 1;
       StringBuilder snippet = new StringBuilder("\n");
       for (String key : remaining) {
         int count = variants.get(key).size();
-        snippet.append(key);
+        snippet.append(prefix).append(key);
         if (count > 0) {
           snippet
               .append("(")
@@ -1293,7 +978,7 @@ final class Checker {
           "Missing variants " + missing,
           missing,
           "",
-          List.copyOf(remaining),
+          candidates,
           new SuggestedFix(
               "Add missing match arms",
               new TextEdit(new Span(end.endLine(), col, end.endLine(), col), snippet.toString())));
