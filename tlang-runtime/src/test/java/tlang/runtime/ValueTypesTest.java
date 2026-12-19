@@ -19,9 +19,17 @@ class ValueTypesTest {
 
   @Test
   void showsNestedValues() {
+    var nestedOk = new Option.Some<>(new Result.Ok<>(3L));
+    var nestedErr = new Result.Err<>(new Option.None<>());
+    var list = new TList<>(List.of(nestedOk, nestedErr));
+    assertEquals("Unit", Unit.INSTANCE.toString());
     assertEquals("Unit", TRuntime.show(Unit.INSTANCE));
-    assertEquals("Some(Ok(3))", TRuntime.show(new Option.Some<>(new Result.Ok<>(3L))));
-    assertEquals("Err(None)", TRuntime.show(new Result.Err<>(new Option.None<>())));
+    assertEquals("Some(Ok(3))", nestedOk.toString());
+    assertEquals("Some(Ok(3))", TRuntime.show(nestedOk));
+    assertEquals("Err(None)", nestedErr.toString());
+    assertEquals("Err(None)", TRuntime.show(nestedErr));
+    assertEquals("[Some(Ok(3)), Err(None)]", list.toString());
+    assertEquals("[Some(Ok(3)), Err(None)]", TRuntime.show(list));
   }
 
   @Test

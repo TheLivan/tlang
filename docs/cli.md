@@ -30,7 +30,7 @@ The CLI exits with 0 for success, 1 for compilation or I/O errors and 2 for inva
 ./gradlew demo
 ```
 
-The demo compiles [pricing.tl](../tlang-cli/src/demo/billing/pricing.tl) and runs [Billing.java](../tlang-cli/src/demo/Billing.java) with assertions enabled. It checks full price, discounts, invalid input and missing orders, then prints `Total = Ok[value=75]`.
+The demo compiles [pricing.tl](../tlang-cli/src/demo/billing/pricing.tl) and runs [Billing.java](../tlang-cli/src/demo/Billing.java) with assertions enabled. It checks full price, discounts, invalid input and missing orders, then prints `Total = Ok(75)`.
 
 ```java
 var order = new Order(100, new Discount.Fixed(25));

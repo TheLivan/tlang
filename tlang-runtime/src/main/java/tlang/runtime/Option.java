@@ -8,7 +8,17 @@ public sealed interface Option<T> {
     public Some {
       Objects.requireNonNull(value, "value");
     }
+
+    @Override
+    public String toString() {
+      return "Some(" + TRuntime.show(value) + ")";
+    }
   }
 
-  record None<T>() implements Option<T> {}
+  record None<T>() implements Option<T> {
+    @Override
+    public String toString() {
+      return "None";
+    }
+  }
 }

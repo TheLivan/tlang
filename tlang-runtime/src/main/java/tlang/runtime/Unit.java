@@ -1,5 +1,10 @@
 package tlang.runtime;
 
 public enum Unit {
-  INSTANCE
+  INSTANCE;
+
+  @Override
+  public String toString() {
+    return "Unit";
+  }
 }
