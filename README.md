@@ -1,4 +1,4 @@
-# tlang
+![tlang](docs/banner.svg)
 
 tlang is an experimental JVM language for code written by AI agents and reviewed by people. It compiles one module at a time to Java 21.
 
