@@ -96,6 +96,27 @@ Import `std.map`, `std.set`, or `std.math` for immutable maps (`#{k: v}` / `Map[
 
 `std.io` provides `println`, `print`, `readLine`, `readFile`, and `writeFile`, all marked `io fn`.
 
+## Tests and assertions
+
+A [test](cli.md#running-tests) can call private functions in its module. Give each test a unique string literal name. Use `io test` for tests that call I/O functions.
+
+```tlang
+module shop.pricing
+
+record Order { price: Int, quantity: Int }
+
+fn total(order: Order) -> Int {
+  order.price * order.quantity
+}
+
+test "calculates order total" {
+  let order = Order { price: 100, quantity: 3 }
+  assert total(order) == 300, "check the quantity"
+}
+```
+
+`assert` takes a `Bool` and an optional `Str` message. Each operand is evaluated once. The message is evaluated only if the condition fails. Assertions also work in ordinary functions and stay active in builds. The compiler checks test bodies but emits them only for `tlang test`.
+
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Built-in `test`/`assert`, contracts (`requires`/`ensures`), lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.
+The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Contracts (`requires`/`ensures`), lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.

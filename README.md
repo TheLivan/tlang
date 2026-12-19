@@ -30,8 +30,9 @@ With JDK 21 installed, run the [example](examples/quantity.tl) from the reposito
 ./gradlew :tlang-cli:installDist
 export PATH="$PWD/tlang-cli/build/install/tlang/bin:$PATH"
 tlang run examples/quantity.tl
+tlang test examples/quantity.tl
 ```
 
-It prints `Quantity: 42`. Remove the `Err` arm and run `tlang check --json examples/quantity.tl` to see the missing case and a suggested edit.
+`run` prints `Quantity: 42`. The [two tests](docs/cli.md#running-tests) cover valid and invalid input. Remove the `Err` arm and run `tlang check --json examples/quantity.tl` to see the missing case and a suggested edit.
 
 [Language guide](docs/language.md) · [CLI and builds](docs/cli.md) · [Calling tlang from Java](docs/cli.md#calling-tlang-from-java) · [MIT license](LICENSE)

@@ -13,3 +13,11 @@ fn describe(input: Str) -> Str {
 io fn main() {
   io.println(describe("42"))
 }
+
+test "describes a quantity" {
+  assert describe("42") == "Quantity: 42"
+}
+
+test "rejects invalid input" {
+  assert describe("many") == "Expected a whole number"
+}

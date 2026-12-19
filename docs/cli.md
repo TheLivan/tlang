@@ -24,6 +24,21 @@ tlang build examples/quantity.tl -o build/quantity
 
 The CLI exits with 0 for success, 1 for compilation or I/O errors and 2 for invalid arguments. A launched program can also return its own exit code.
 
+## Running tests
+
+```sh
+tlang test examples/quantity.tl
+tlang test --json --filter "invalid input" examples/quantity.tl
+```
+
+Pass a file or a source directory. No `main` is required. The optional filter matches a case-sensitive substring of `module::test name`. The compiler checks the whole input before the runner selects tests.
+
+Pure tests run in parallel. Then `io test` blocks run one at a time in module and line order. A failed assertion or panic fails that test and the remaining tests continue. Exit code 1 indicates a failed test or a compilation error.
+
+With `--json`, stdout contains one report with `ok`, `durationMs`, `passed`, `failed` and `failures`. Test output goes to stderr. A compilation error produces the same diagnostic report as `check --json`. A filter that matches nothing gives zero passed and zero failed.
+
+For a failed comparison, inspect `expression`, `left` and `right`. Failed equality checks also report the first difference in `diff`. For example, when two `Some(Account { ... })` values differ in their balance, `diff.path` is `Some.value.balance`.
+
 ## Multi-module projects
 
 Pass the source root to check, build or run all `.tl` files below it. Module names must match paths relative to that root. For example, `src/app/pricing.tl` declares `module app.pricing`.
@@ -84,7 +99,7 @@ tlang check --json examples/quantity.tl
 ./gradlew :tlang-cli:nativeCliTest
 ```
 
-You can copy the executable to another directory on the same platform. It embeds the runtime JAR and extracts it temporarily for `build` and `run`. These commands require JDK 21 or newer. The native CLI looks for `javac` and `java` in `$JAVA_HOME/bin` when set, otherwise on `PATH`. The JVM CLI uses the in-process Java compiler.
+You can copy the executable to another directory on the same platform. It embeds the runtime JAR and extracts it temporarily for compilation. Tests run in a separate JVM. The `build`, `run` and `test` commands require JDK 21 or newer. The native CLI looks for `javac` and `java` in `$JAVA_HOME/bin` when set, otherwise on `PATH`. The JVM CLI uses the in-process Java compiler.
 
 ## Developing the compiler
 
