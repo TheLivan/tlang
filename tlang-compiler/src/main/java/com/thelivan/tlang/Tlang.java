@@ -9,6 +9,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -17,7 +18,7 @@ import javax.tools.JavaFileObject;
 import javax.tools.ToolProvider;
 import tlang.runtime.Unit;
 
-/** Entry points for checking and compiling a single source module. */
+/** Entry points for checking and compiling source files and module directories. */
 public final class Tlang {
   private static final boolean NATIVE =
       System.getProperty("org.graalvm.nativeimage.imagecode") != null;
@@ -67,15 +68,31 @@ public final class Tlang {
       return new BuildResult(checked.diagnostics(), Optional.empty());
     }
     var generated = new JavaEmitter(checked.checked(), checked.symbols()).emit(checked.module());
-    String relative = generated.className().replace('.', '/');
-    Path java = output.resolve("sources").resolve(relative + ".java");
-    Files.createDirectories(java.getParent());
-    Files.writeString(java, generated.source());
-    Files.writeString(java.resolveSibling(java.getFileName() + ".map.tsv"), generated.lineMap());
-    compile(List.of(java), output);
+    return compileModules(List.of(generated), output, false);
+  }
+
+  static BuildResult compileModules(
+      List<JavaEmitter.Output> modules, Path output, boolean requireUniqueMain) throws IOException {
+    var mains =
+        modules.stream()
+            .filter(JavaEmitter.Output::runnable)
+            .map(JavaEmitter.Output::className)
+            .toList();
+    if (requireUniqueMain && mains.size() > 1) {
+      throw new IOException("Multiple main functions found: " + String.join(", ", mains));
+    }
+    var javaFiles = new ArrayList<Path>();
+    for (var module : modules) {
+      String relative = module.className().replace('.', '/');
+      Path java = output.resolve("sources").resolve(relative + ".java");
+      Files.createDirectories(java.getParent());
+      Files.writeString(java, module.source());
+      Files.writeString(java.resolveSibling(java.getFileName() + ".map.tsv"), module.lineMap());
+      javaFiles.add(java);
+    }
+    compile(javaFiles, output);
     return new BuildResult(
-        checked.diagnostics(),
-        generated.runnable() ? Optional.of(generated.className()) : Optional.empty());
+        List.of(), mains.size() == 1 ? Optional.of(mains.getFirst()) : Optional.empty());
   }
 
   private record Analysis(
@@ -91,7 +108,7 @@ public final class Tlang {
     return new Analysis(module, symbols, checked, bag.diagnostics());
   }
 
-  static void compile(List<Path> javaFiles, Path output) throws IOException {
+  private static void compile(List<Path> javaFiles, Path output) throws IOException {
     var options =
         List.of(
             "--release",

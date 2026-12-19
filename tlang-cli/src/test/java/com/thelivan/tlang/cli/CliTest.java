@@ -525,6 +525,40 @@ class CliTest {
   }
 
   @Test
+  void runsEscapedMainClassAndRejectsAmbiguousEntryPoints(@TempDir Path dir) throws IOException {
+    writeModule(
+        dir,
+        "tlang/main.tl",
+        "module tlang.main\nimport std.io\nio fn main() { io.println(\"ok\") }");
+    var single = invoke("run", dir.toString());
+    assertEquals(Main.EXIT_OK, single.exitCode(), single.stderr());
+    assertEquals("ok" + System.lineSeparator(), single.stdout());
+
+    writeModule(dir, "app/other.tl", "module app.other\nfn main() {}");
+    var ambiguous = invoke("run", dir.toString());
+    assertEquals(Main.EXIT_ERROR, ambiguous.exitCode());
+    assertTrue(ambiguous.stderr().contains("Multiple main functions"));
+    var build = invoke("build", dir.toString(), "-o", dir.resolve("out").toString());
+    assertEquals(Main.EXIT_OK, build.exitCode(), build.stderr());
+  }
+
+  @Test
+  void invalidImportedResultProducesJsonInsteadOfAnException(@TempDir Path dir) throws IOException {
+    writeModule(dir, "lib.tl", "module lib\npub fn get() -> Result { 1 }");
+    writeModule(
+        dir, "main.tl", "module main\nimport lib\nfn f() -> Int { match lib.get() { _ -> 1 } }");
+    var result = invoke("check", "--json", dir.toString());
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stderr());
+    var json = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertFalse(json.get("ok").getAsBoolean());
+    var error = json.getAsJsonArray("diagnostics").get(0).getAsJsonObject();
+    assertEquals("E203_WRONG_ARITY", error.get("code").getAsString());
+    assertEquals(2, error.getAsJsonObject("span").get("startLine").getAsInt());
+    assertEquals(17, error.getAsJsonObject("span").get("startCol").getAsInt());
+  }
+
+  @Test
   void buildDirectoryWritesAllModules(@TempDir Path dir) throws IOException {
     writeMultiModuleProject(dir);
     Path outDir = dir.resolve("out");

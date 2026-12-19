@@ -22,6 +22,7 @@ import com.thelivan.tlang.ast.TypeRef;
 import com.thelivan.tlang.ast.Variant;
 import com.thelivan.tlang.lexer.Token;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -40,7 +41,7 @@ final class Symbols {
 
   private final Problems problems;
   private final SourceModule source;
-  private final boolean skip;
+  private final List<TypeRef> pendingKeys = new ArrayList<>();
   final String module;
   final Map<String, Declaration> declarations = new LinkedHashMap<>();
   final Map<String, Symbols> project;
@@ -51,7 +52,9 @@ final class Symbols {
 
   Symbols(SourceModule module, Problems problems) {
     this(module, problems, Map.of());
-    link();
+    if (!problems.bag().hasErrors()) {
+      link(List.of(this));
+    }
   }
 
   Symbols(SourceModule module, Problems problems, Map<String, Symbols> project) {
@@ -59,8 +62,7 @@ final class Symbols {
     this.module = module.name();
     this.problems = problems;
     this.project = project;
-    this.skip = problems.bag().hasErrors();
-    if (!skip) {
+    if (!problems.bag().hasErrors()) {
       register(module);
     }
   }
@@ -76,12 +78,15 @@ final class Symbols {
     }
   }
 
-  void link() {
-    if (skip) {
-      return;
+  static boolean link(Collection<Symbols> modules) {
+    modules.forEach(Symbols::resolveImports);
+    modules.forEach(Symbols::validateDeclarations);
+    // A key can contain fields from any imported module. Check their arities first.
+    if (modules.stream().anyMatch(symbols -> symbols.problems.bag().hasErrors())) {
+      return false;
     }
-    resolveImports();
-    validateDeclarations();
+    modules.forEach(Symbols::checkKeys);
+    return modules.stream().noneMatch(symbols -> symbols.problems.bag().hasErrors());
   }
 
   private void resolveImports() {
@@ -91,6 +96,13 @@ final class Symbols {
       Symbols other = project.get(target);
       if (!std && other == null) {
         problems.error(E102_UNKNOWN_MODULE, imp.module().span(), "Unknown module '" + target + "'");
+        continue;
+      }
+      if (module.contains(".") && !target.contains(".")) {
+        problems.error(
+            E102_UNKNOWN_MODULE,
+            imp.module().span(),
+            "Cannot import '" + target + "' from the Java default package into a named package");
         continue;
       }
       if (imp.qualified()) {
@@ -142,7 +154,7 @@ final class Symbols {
   private void validateDeclarations() {
     for (Declaration decl : declarations.values()) {
       switch (decl) {
-        case Struct s -> parameters(s.fields());
+        case Struct s -> parameters(s.fields(), s.exported());
         case Sum s -> {
           if (s.variants().isEmpty()) {
             problems.error(
@@ -153,25 +165,25 @@ final class Symbols {
             if (!seen.add(v.name().value()) || v.name().value().equals(s.name().value())) {
               duplicate(v.name());
             }
-            parameters(v.fields());
+            parameters(v.fields(), s.exported());
           }
         }
         case Function f -> {
-          parameters(f.parameters());
-          validate(f.result());
+          parameters(f.parameters(), f.exported());
+          validate(f.result(), f.exported());
         }
-        case Const c -> validate(c.type());
+        case Const c -> validate(c.type(), c.exported());
       }
     }
   }
 
-  private void parameters(List<Parameter> params) {
+  private void parameters(List<Parameter> params, boolean exported) {
     var seen = new HashSet<String>();
     for (Parameter p : params) {
       if (!seen.add(p.name().value())) {
         duplicate(p.name());
       }
-      validate(p.type());
+      validate(p.type(), exported);
     }
   }
 
@@ -181,6 +193,12 @@ final class Symbols {
   }
 
   boolean validate(TypeRef ref) {
+    boolean valid = validate(ref, false);
+    checkKeys();
+    return valid;
+  }
+
+  private boolean validate(TypeRef ref, boolean exported) {
     boolean valid = true;
     String name = ref.name().value();
     Token nameToken = ref.name();
@@ -220,6 +238,13 @@ final class Symbols {
       Imported imported = imports.get(name);
       if (own instanceof Struct || own instanceof Sum) {
         valid = problems.arity(nameToken.span(), arities.get(name), ref.arguments().size());
+        if (exported && !own.exported()) {
+          problems.error(
+              E103_PRIVATE_SYMBOL,
+              nameToken.span(),
+              "Public declaration exposes private type '" + name + "'");
+          valid = false;
+        }
       } else if (imported != null && !imported.qualified()) {
         usedImports.add(name);
         Symbols target = project.get(imported.module());
@@ -239,18 +264,22 @@ final class Symbols {
       }
     }
     for (TypeRef argument : ref.arguments()) {
-      valid &= validate(argument);
+      valid &= validate(argument, exported);
     }
     if (valid && ref.qualifier().isEmpty() && (name.equals("Map") || name.equals("Set"))) {
-      Type key = type(ref.arguments().getFirst());
-      if (!isHashable(key)) {
-        problems.error(
-            E210_NOT_HASHABLE,
-            ref.arguments().getFirst().name().span(),
-            "Type '" + key + "' is not Hashable");
-      }
+      pendingKeys.add(ref.arguments().getFirst());
     }
     return valid;
+  }
+
+  private void checkKeys() {
+    for (TypeRef ref : pendingKeys) {
+      Type key = type(ref);
+      if (!isHashable(key)) {
+        problems.error(E210_NOT_HASHABLE, ref.name().span(), "Type '" + key + "' is not Hashable");
+      }
+    }
+    pendingKeys.clear();
   }
 
   Type type(TypeRef ref) {
