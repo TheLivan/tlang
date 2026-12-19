@@ -68,11 +68,11 @@ tlang build "$source_file" -o build/billing
 
 ## Current scope
 
-The compiler supports one module per invocation, records, enums with positional payloads, typed functions, local `let` bindings, arithmetic, `if`, flat exhaustive `match`, `Option`, `Result` and propagation with `?`. A pure `fn` cannot call an `io fn`. The available standard library call is `io.println` from `std.io`.
+The compiler supports one module per invocation, records, enums with positional payloads, typed functions, local `let` bindings, arithmetic, `if`, flat exhaustive `match`, immutable `List` literals, `Option`, `Result` and propagation with `?`. A pure `fn` cannot call an `io fn`. The available standard library call is `io.println` from `std.io`.
 
 Use interpolation to print other types. For example, `let n = 1` followed by `io.println("n = ${n}")` prints `n = 1`. The `+` operator only joins two strings.
 
-The [language guide](docs/TLANG_AGENTS_GUIDE.md) describes the proposed v0.1 language. Multi-module builds, user-defined generics, contracts and calls into arbitrary Java code are outside the current subset. The expression parser also recognizes pipelines, collection literals and `with` updates. These cannot be compiled yet.
+The [language guide](docs/TLANG_AGENTS_GUIDE.md) describes the proposed v0.1 language. Multi-module builds, user-defined generics, contracts and calls into arbitrary Java code are outside the current subset. The expression parser also recognizes pipelines, map literals and `with` updates. These cannot be compiled yet.
 
 ## Development
 

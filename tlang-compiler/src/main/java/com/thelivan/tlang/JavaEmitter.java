@@ -13,6 +13,7 @@ import com.thelivan.tlang.ast.Declaration.Sum;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.InterpolatedString;
+import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Member;
@@ -182,6 +183,7 @@ final class JavaEmitter {
       case "Float" -> "double";
       case "Bool" -> "boolean";
       case "Str" -> "java.lang.String";
+      case "List" -> "tlang.runtime.TList" + generics(type);
       case "Result", "Option", "Unit" -> "tlang.runtime." + type.name() + generics(type);
       default -> type.name();
     };
@@ -245,6 +247,11 @@ final class JavaEmitter {
             case STRING -> stringLiteral(l.token().value());
             default -> l.token().value();
           };
+      case ListLiteral list -> {
+        String items =
+            list.elements().stream().map(this::expression).collect(Collectors.joining(", "));
+        yield store(list, "new tlang.runtime.TList<>(java.util.List.of(" + items + "))");
+      }
       case InterpolatedString string -> {
         var parts = new StringJoiner(" + ");
         for (var part : string.parts()) {

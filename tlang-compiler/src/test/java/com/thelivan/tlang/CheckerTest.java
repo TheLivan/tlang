@@ -101,6 +101,12 @@ class CheckerTest {
   }
 
   @Test
+  void listsNeedOneElementType() {
+    error("fn f() { let _ = [] }", E201_TYPE_ANNOTATION_NEEDED, new Span(2, 18, 2, 20));
+    error("fn f() { let _ = [1, true] }", E202_TYPE_MISMATCH, new Span(2, 22, 2, 26));
+  }
+
+  @Test
   void noneRequiresContext() {
     error("fn f() { let _ = None }", E201_TYPE_ANNOTATION_NEEDED, new Span(2, 18, 2, 22));
   }

@@ -25,7 +25,9 @@ final class Symbols {
   final Map<String, Declaration> declarations = new LinkedHashMap<>();
   private final Map<String, Integer> arities =
       new LinkedHashMap<>(
-          Map.of("Int", 0, "Str", 0, "Unit", 0, "Float", 0, "Bool", 0, "Option", 1, "Result", 2));
+          Map.of(
+              "Int", 0, "Str", 0, "Unit", 0, "Float", 0, "Bool", 0, "Option", 1, "Result", 2,
+              "List", 1));
 
   Symbols(SourceModule module, Problems problems) {
     this.problems = problems;

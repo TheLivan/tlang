@@ -36,6 +36,7 @@ import com.thelivan.tlang.ast.Declaration.Sum;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.InterpolatedString;
+import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Member;
@@ -146,6 +147,7 @@ final class Checker {
             yield UNIT;
           }
           case Literal literal -> literal(literal);
+          case ListLiteral list -> list(list, expected);
           case InterpolatedString string -> {
             for (var part : string.parts()) {
               if (part instanceof InterpolatedString.Embedded embedded) {
@@ -258,6 +260,21 @@ final class Checker {
               unusedBinding(token);
               return true;
             });
+  }
+
+  private Type list(ListLiteral list, Type expected) {
+    Type element = expected.name().equals("List") ? expected.arguments().getFirst() : UNKNOWN;
+    if (list.elements().isEmpty() && element.equals(UNKNOWN)) {
+      problems.error(E201_TYPE_ANNOTATION_NEEDED, list.span(), "Provide a type for the empty list");
+      return UNKNOWN;
+    }
+    for (Expression item : list.elements()) {
+      Type actual = check(item, element);
+      if (element.equals(UNKNOWN)) {
+        element = actual;
+      }
+    }
+    return new Type("List", List.of(element));
   }
 
   private Type literal(Literal literal) {

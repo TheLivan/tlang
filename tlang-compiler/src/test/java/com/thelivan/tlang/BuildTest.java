@@ -15,13 +15,36 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tlang.runtime.Option;
 import tlang.runtime.Result;
+import tlang.runtime.TList;
 
 class BuildTest {
   @TempDir Path output;
+
+  @Test
+  void emitsTypedListsAndNestedEmptyLists() throws Exception {
+    var source =
+        """
+        module demo
+        pub fn values() -> List[List[Int]] {
+          let pair = [1, 2]
+          [[], pair]
+        }
+        pub fn options() -> List[Option[Int]] { [None, Some(1)] }
+        """;
+    assertEquals(List.of(), Tlang.build("demo.tl", source, output));
+    try (var loader = loader()) {
+      var demo = loader.loadClass("demo");
+      assertEquals(
+          new TList<>(List.of(new TList<>(List.of()), new TList<>(List.of(1L, 2L)))),
+          demo.getMethod("values").invoke(null));
+      assertEquals("[None, Some(1)]", demo.getMethod("options").invoke(null).toString());
+    }
+  }
 
   @Test
   void checkedArithmeticAndSourceLocations() throws Exception {
