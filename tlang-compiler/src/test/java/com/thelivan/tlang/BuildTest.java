@@ -21,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tlang.runtime.Option;
 import tlang.runtime.Result;
 import tlang.runtime.TList;
+import tlang.runtime.TPanicException;
 
 class BuildTest {
   @TempDir Path output;
@@ -124,6 +125,106 @@ class BuildTest {
       assertEquals(new Option.Some<>(7L), value.invoke(null, new Result.Ok<>(7L)));
       assertEquals(new Option.None<>(), value.invoke(null, new Result.Err<>("error")));
       assertEquals(3L, module.getMethod("nested").invoke(null));
+    }
+  }
+
+  @Test
+  void mutableLoopsWhileAndEarlyReturnsRunCorrectly() throws Exception {
+    String source =
+        """
+        module demo
+        pub fn total(xs: List[Int]) -> Int {
+          var acc = 0
+          for x in xs {
+            acc = acc + x
+          }
+          acc
+        }
+        pub fn countDown(n: Int) -> Int {
+          var i = n
+          var steps = 0
+          while i > 0 && steps < 100 {
+            i = i - 1
+            steps = steps + 1
+          }
+          steps
+        }
+        pub fn firstEven(xs: List[Int]) -> Option[Int] {
+          for x in xs {
+            if x % 2 == 0 {
+              return Some(x)
+            }
+          }
+          None
+        }
+        pub fn describe(r: Result[Int, Str]) -> Option[Int] {
+          let n = match r {
+            Err(_) -> { return None }
+            Ok(n) -> n
+          }
+          Some(n)
+        }
+        pub fn either(c: Bool) -> Int {
+          if c { return 1 } else { return 2 }
+        }
+        pub fn allReturn(r: Result[Int, Str]) -> Int {
+          match r {
+            Ok(n) -> { return n }
+            Err(_) -> { return 0 }
+          }
+        }
+        pub fn boom() -> Int {
+          panic("boom")
+        }
+        pub fn pipedPanic() -> Int {
+          let _x: Int = "piped" |> panic()
+          _x
+        }
+        pub fn assignPanic() -> Int {
+          var _x = 0
+          _x = panic("assigned")
+          _x
+        }
+        """;
+    var diagnostics = Tlang.build("demo.tl", source, output);
+    assertTrue(diagnostics.isEmpty(), diagnostics.toString());
+    try (var loader = loader()) {
+      var demo = loader.loadClass("demo");
+      assertEquals(
+          6L, demo.getMethod("total", TList.class).invoke(null, new TList<>(List.of(1L, 2L, 3L))));
+      assertEquals(5L, demo.getMethod("countDown", long.class).invoke(null, 5L));
+      assertEquals(0L, demo.getMethod("countDown", long.class).invoke(null, -3L));
+      assertEquals(
+          new Option.Some<>(4L),
+          demo.getMethod("firstEven", TList.class)
+              .invoke(null, new TList<>(List.of(1L, 3L, 4L, 6L))));
+      assertEquals(
+          new Option.None<>(),
+          demo.getMethod("firstEven", TList.class).invoke(null, new TList<>(List.of(1L, 3L))));
+      assertEquals(
+          new Option.Some<>(7L),
+          demo.getMethod("describe", Result.class).invoke(null, new Result.Ok<>(7L)));
+      assertEquals(
+          new Option.None<>(),
+          demo.getMethod("describe", Result.class).invoke(null, new Result.Err<>("bad")));
+      assertEquals(1L, demo.getMethod("either", boolean.class).invoke(null, true));
+      assertEquals(2L, demo.getMethod("either", boolean.class).invoke(null, false));
+      assertEquals(9L, demo.getMethod("allReturn", Result.class).invoke(null, new Result.Ok<>(9L)));
+      assertEquals(
+          0L, demo.getMethod("allReturn", Result.class).invoke(null, new Result.Err<>("bad")));
+      var thrown =
+          assertThrows(InvocationTargetException.class, () -> demo.getMethod("boom").invoke(null));
+      var panic = assertInstanceOf(TPanicException.class, thrown.getCause());
+      assertEquals("boom", panic.getMessage());
+      var piped =
+          assertThrows(
+              InvocationTargetException.class, () -> demo.getMethod("pipedPanic").invoke(null));
+      assertEquals("piped", assertInstanceOf(TPanicException.class, piped.getCause()).getMessage());
+      var assigned =
+          assertThrows(
+              InvocationTargetException.class, () -> demo.getMethod("assignPanic").invoke(null));
+      assertEquals(
+          "assigned", assertInstanceOf(TPanicException.class, assigned.getCause()).getMessage());
     }
   }
 

@@ -16,8 +16,10 @@ import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
 import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
+import static com.thelivan.tlang.diag.ErrorCode.E304_ASSIGN_TO_IMMUTABLE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.ErrorCode;
@@ -215,6 +217,75 @@ class CheckerTest {
     var d = error("fn f() -> Int { 1\n2 }", E207_UNUSED_VALUE, new Span(2, 17, 2, 18));
     assertEquals(
         new TextEdit(new Span(2, 17, 2, 17), "let _ = "), d.suggestedFixes().getFirst().edit());
+  }
+
+  @Test
+  void immutableBindingsCannotBeAssigned() {
+    error(
+        "fn f() -> Int {\n  let x = 0\n  x = 1\n  x\n}",
+        E304_ASSIGN_TO_IMMUTABLE,
+        new Span(4, 3, 4, 4));
+    error("fn f(x: Int) -> Int {\n  x = 1\n  x\n}", E304_ASSIGN_TO_IMMUTABLE, new Span(3, 3, 3, 4));
+    error(
+        "fn f(xs: List[Int]) {\n  for x in xs {\n    x = 1\n    let _ = x\n  }\n}",
+        E304_ASSIGN_TO_IMMUTABLE,
+        new Span(4, 5, 4, 6));
+  }
+
+  @Test
+  void writingAVariableDoesNotCountAsRead() {
+    error("fn f() {\n  var x = 0\n  x = 1\n}", E107_UNUSED_BINDING, new Span(3, 7, 3, 8));
+    assertTrue(Tlang.check("demo.tl", "module demo\nfn f() {\n  return\n}\n").isEmpty());
+  }
+
+  @Test
+  void loopsRequireListAndBool() {
+    error(
+        "fn f() {\n  for x in 1 {\n    let _ = x\n  }\n}",
+        E202_TYPE_MISMATCH,
+        new Span(3, 12, 3, 13));
+    error(
+        "fn f() {\n  while 1 {\n    let _ = 0\n  }\n}", E202_TYPE_MISMATCH, new Span(3, 9, 3, 10));
+  }
+
+  @Test
+  void returnsAndPanicsAreChecked() {
+    error("fn f() -> Int {\n  return \"x\"\n}", E202_TYPE_MISMATCH, new Span(3, 10, 3, 13));
+    error("fn f() -> Int {\n  return\n}", E202_TYPE_MISMATCH, new Span(3, 3, 3, 9));
+    error("fn f() { panic() }", E203_WRONG_ARITY, new Span(2, 10, 2, 17));
+    error("fn f() { panic(1) }", E202_TYPE_MISMATCH, new Span(2, 16, 2, 17));
+  }
+
+  @Test
+  void divergingBranchesInferFromOtherArms() {
+    assertTrue(
+        Tlang.check(
+                "demo.tl",
+                """
+                module demo
+                fn first(r: Result[Int, Str]) -> Option[Int] {
+                  let n = match r {
+                    Err(_) -> { return None }
+                    Ok(n) -> n
+                  }
+                  Some(n)
+                }
+                """)
+            .isEmpty());
+    assertTrue(
+        Tlang.check(
+                "demo.tl",
+                """
+                module demo
+                fn maybe(c: Bool) -> Option[Int] {
+                  if c { return None }
+                  Some(1)
+                }
+                fn choose(c: Bool) -> Option[Int] {
+                  if c { return None } else { Some(1) }
+                }
+                """)
+            .isEmpty());
   }
 
   @Test

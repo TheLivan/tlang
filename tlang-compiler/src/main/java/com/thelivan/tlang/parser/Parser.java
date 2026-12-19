@@ -1,5 +1,6 @@
 package com.thelivan.tlang.parser;
 
+import com.thelivan.tlang.ast.Assign;
 import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.BinaryOp;
 import com.thelivan.tlang.ast.Binding;
@@ -10,6 +11,7 @@ import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.ErrorExpression;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
+import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
@@ -22,12 +24,14 @@ import com.thelivan.tlang.ast.Paren;
 import com.thelivan.tlang.ast.Pipe;
 import com.thelivan.tlang.ast.Propagate;
 import com.thelivan.tlang.ast.RecordLiteral;
+import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.ast.TypeRef;
 import com.thelivan.tlang.ast.Unary;
 import com.thelivan.tlang.ast.UnaryOp;
 import com.thelivan.tlang.ast.Update;
 import com.thelivan.tlang.ast.Variant;
+import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.DiagnosticBag;
 import com.thelivan.tlang.diag.ErrorCode;
@@ -1001,7 +1005,7 @@ public final class Parser {
       }
       int before = consumed;
       int errors = reported;
-      items.add(current.kind() == TokenKind.LET ? binding() : parseExpression());
+      items.add(statement());
       endOfItem(errors, TokenKind.RIGHT_BRACE);
       if (consumed == before
           && current.kind() != TokenKind.EOF
@@ -1018,8 +1022,27 @@ public final class Parser {
     return new Block(items, open.through(end));
   }
 
-  private Expression binding() {
-    Span let = advance().span();
+  private Expression statement() {
+    return switch (current.kind()) {
+      case LET -> binding(false);
+      case VAR -> binding(true);
+      case FOR -> forLoop();
+      case WHILE -> whileLoop();
+      case RETURN -> returnStmt();
+      default -> {
+        Expression item = parseExpression();
+        if (item instanceof Name name && current.kind() == TokenKind.EQUAL) {
+          advance();
+          Expression value = parseExpression();
+          yield new Assign(name.identifier(), value, name.span().through(value.span()));
+        }
+        yield item;
+      }
+    };
+  }
+
+  private Expression binding(boolean mutable) {
+    Span keyword = advance().span();
     if (current.kind() != TokenKind.IDENT) {
       return missing("name");
     }
@@ -1034,7 +1057,64 @@ public final class Parser {
     }
     advance();
     Expression value = parseExpression();
-    return new Binding(name, annotation, value, let.through(value.span()));
+    return new Binding(name, mutable, annotation, value, keyword.through(value.span()));
+  }
+
+  private Expression forLoop() {
+    return nested(this::forLoopBody, () -> new ErrorExpression(current.span()));
+  }
+
+  private Expression forLoopBody() {
+    Span start = advance().span();
+    if (current.kind() != TokenKind.IDENT) {
+      return missing("name");
+    }
+    Token variable = advance();
+    if (current.kind() != TokenKind.IN) {
+      return missing("in");
+    }
+    advance();
+    header = true;
+    Expression iterable = parseExpression();
+    header = false;
+    if (iterable instanceof ErrorExpression) {
+      return iterable;
+    }
+    if (current.kind() != TokenKind.LEFT_BRACE) {
+      return missing("{");
+    }
+    Block body = block();
+    return new ForLoop(variable, iterable, body, start.through(body.span()));
+  }
+
+  private Expression whileLoop() {
+    return nested(this::whileLoopBody, () -> new ErrorExpression(current.span()));
+  }
+
+  private Expression whileLoopBody() {
+    Span start = advance().span();
+    header = true;
+    Expression condition = parseExpression();
+    header = false;
+    if (condition instanceof ErrorExpression) {
+      return condition;
+    }
+    if (current.kind() != TokenKind.LEFT_BRACE) {
+      return missing("{");
+    }
+    Block body = block();
+    return new WhileLoop(condition, body, start.through(body.span()));
+  }
+
+  private Expression returnStmt() {
+    Span start = advance().span();
+    if (current.kind() == TokenKind.NL
+        || current.kind() == TokenKind.RIGHT_BRACE
+        || current.kind() == TokenKind.EOF) {
+      return new Return(Optional.empty(), start);
+    }
+    Expression value = parseExpression();
+    return new Return(Optional.of(value), start.through(value.span()));
   }
 
   private Expression conditional() {

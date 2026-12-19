@@ -3,6 +3,7 @@ package com.thelivan.tlang;
 import static com.thelivan.tlang.Type.BOOL;
 import static com.thelivan.tlang.Type.FLOAT;
 import static com.thelivan.tlang.Type.INT;
+import static com.thelivan.tlang.Type.NEVER;
 import static com.thelivan.tlang.Type.STR;
 import static com.thelivan.tlang.Type.UNIT;
 import static com.thelivan.tlang.Type.UNKNOWN;
@@ -22,7 +23,9 @@ import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
 import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
+import static com.thelivan.tlang.diag.ErrorCode.E304_ASSIGN_TO_IMMUTABLE;
 
+import com.thelivan.tlang.ast.Assign;
 import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.BinaryOp;
 import com.thelivan.tlang.ast.Binding;
@@ -35,6 +38,7 @@ import com.thelivan.tlang.ast.Declaration.Struct;
 import com.thelivan.tlang.ast.Declaration.Sum;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
+import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
@@ -46,9 +50,11 @@ import com.thelivan.tlang.ast.Paren;
 import com.thelivan.tlang.ast.Pipe;
 import com.thelivan.tlang.ast.Propagate;
 import com.thelivan.tlang.ast.RecordLiteral;
+import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.ast.Unary;
 import com.thelivan.tlang.ast.UnaryOp;
+import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.ErrorCode;
 import com.thelivan.tlang.diag.Severity;
@@ -73,6 +79,7 @@ final class Checker {
   private final Map<Expression, Type> types = new IdentityHashMap<>();
   private final Map<Expression, Checked.Target> targets = new IdentityHashMap<>();
   private final Map<String, Type> locals = new LinkedHashMap<>();
+  private final Set<String> mutable = new HashSet<>();
   private final Map<String, Token> unused = new LinkedHashMap<>();
   private Function function;
   private final Map<String, Token> imports = new LinkedHashMap<>();
@@ -97,9 +104,10 @@ final class Checker {
       if (decl instanceof Function f) {
         function = f;
         locals.clear();
+        mutable.clear();
         unused.clear();
         for (Parameter p : f.parameters()) {
-          bind(p.name(), Type.from(p.type()));
+          bind(p.name(), Type.from(p.type()), false);
         }
         check(f.body(), Type.from(f.result()));
         unused.values().forEach(this::unusedBinding);
@@ -113,15 +121,20 @@ final class Checker {
     return new Checked(types, targets);
   }
 
-  private void bind(Token token, Type type) {
+  private void bind(Token token, Type type, boolean isMutable) {
     String name = token.value();
     if (name.equals("_")) {
       return;
     }
     if (locals.putIfAbsent(name, type) != null) {
       problems.error(E106_SHADOWED_BINDING, token.span(), "Binding '" + name + "' already exists");
-    } else if (!name.startsWith("_")) {
-      unused.put(name, token);
+    } else {
+      if (isMutable) {
+        mutable.add(name);
+      }
+      if (!name.startsWith("_")) {
+        unused.put(name, token);
+      }
     }
   }
 
@@ -142,8 +155,50 @@ final class Checker {
           case Binding b -> {
             Type annotation =
                 b.annotation().filter(symbols::validate).map(Type::from).orElse(UNKNOWN);
-            bind(b.name(), check(b.value(), annotation));
+            Type value = check(b.value(), annotation);
+            bind(b.name(), value.equals(NEVER) ? annotation : value, b.mutable());
+            yield value.equals(NEVER) ? NEVER : UNIT;
+          }
+          case Assign a -> {
+            String name = a.name().value();
+            Type type = locals.get(name);
+            Type value;
+            if (type == null) {
+              problems.unknown(a.name(), locals.keySet());
+              value = check(a.value(), UNKNOWN);
+            } else {
+              if (!mutable.contains(name)) {
+                problems.error(
+                    E304_ASSIGN_TO_IMMUTABLE,
+                    a.name().span(),
+                    "Cannot assign to immutable binding '" + name + "'");
+              }
+              value = check(a.value(), type);
+            }
+            targets.put(a, new Checked.Target.Local(name));
+            yield value.equals(NEVER) ? NEVER : UNIT;
+          }
+          case ForLoop loop -> {
+            Type element = listElement(loop.iterable(), UNKNOWN);
+            var outer = new HashSet<>(locals.keySet());
+            bind(loop.variable(), element, false);
+            check(loop.body(), UNIT);
+            leave(outer);
             yield UNIT;
+          }
+          case WhileLoop loop -> {
+            check(loop.condition(), BOOL);
+            check(loop.body(), UNIT);
+            yield UNIT;
+          }
+          case Return ret -> {
+            Type result = Type.from(function.result());
+            if (ret.value().isPresent()) {
+              check(ret.value().get(), result);
+            } else {
+              problems.mismatch(ret.span(), result, UNIT);
+            }
+            yield NEVER;
           }
           case Literal literal -> literal(literal);
           case ListLiteral list -> list(list, expected);
@@ -196,8 +251,11 @@ final class Checker {
           case Conditional c -> {
             check(c.condition(), BOOL);
             Type thenType = check(c.thenBranch(), expected);
-            check(c.elseBranch(), thenType);
-            yield thenType;
+            if (thenType.equals(NEVER)) {
+              yield check(c.elseBranch(), expected);
+            }
+            Type elseType = check(c.elseBranch(), thenType);
+            yield thenType.equals(UNKNOWN) ? elseType : thenType;
           }
           case Paren p -> check(p.expression(), expected);
           case Unary u -> {
@@ -228,11 +286,15 @@ final class Checker {
   private Type block(Block block, Type expected) {
     var outer = new HashSet<>(locals.keySet());
     Type result = UNIT;
+    boolean diverged = false;
     for (int i = 0; i < block.items().size(); i++) {
       Expression item = block.items().get(i);
       boolean last = i == block.items().size() - 1;
       result = check(item, last ? expected : UNKNOWN);
-      if (!last && !result.equals(UNIT) && !result.equals(UNKNOWN)) {
+      if (result.equals(NEVER)) {
+        diverged = true;
+      }
+      if (!last && !result.equals(UNIT) && !result.equals(UNKNOWN) && !result.equals(NEVER)) {
         Span s = item.span();
         problems.report(
             E207_UNUSED_VALUE,
@@ -252,11 +314,12 @@ final class Checker {
       problems.mismatch(block.span(), expected, UNIT);
     }
     leave(outer);
-    return result;
+    return diverged ? NEVER : result;
   }
 
   private void leave(Set<String> outer) {
     locals.keySet().removeIf(key -> !outer.contains(key));
+    mutable.removeIf(key -> !outer.contains(key));
     unused
         .values()
         .removeIf(
@@ -376,6 +439,14 @@ final class Checker {
                   List.of(),
                   List.of()));
       return expected;
+    }
+    if (name.equals("panic")) {
+      problems.arity(span, 1, args.size());
+      for (Expression arg : args) {
+        check(arg, STR);
+      }
+      targets.put(expr, new Checked.Target.Panic());
+      return NEVER;
     }
     if (callee instanceof Member member && member.target() instanceof Name n) {
       String module = "std." + n.identifier().value();
@@ -620,6 +691,8 @@ final class Checker {
     }
     var remaining = new LinkedHashSet<>(variants.keySet());
     Type result = expected;
+    boolean sawArm = false;
+    boolean allNever = true;
     for (Match.Arm arm : m.arms()) {
       String name = arm.variant().value();
       boolean wildcard = name.equals("_");
@@ -638,14 +711,21 @@ final class Checker {
       var outer = new HashSet<>(locals.keySet());
       if (problems.arity(arm.variant().span(), params.size(), arm.bindings().size())) {
         for (int i = 0; i < params.size(); i++) {
-          bind(arm.bindings().get(i), params.get(i));
+          bind(arm.bindings().get(i), params.get(i), false);
         }
       }
+      sawArm = true;
       Type body = check(arm.body(), result);
-      if (result.equals(UNKNOWN)) {
-        result = body;
+      if (!body.equals(NEVER)) {
+        allNever = false;
+        if (result.equals(UNKNOWN)) {
+          result = body;
+        }
       }
       leave(outer);
+    }
+    if (sawArm && allNever) {
+      result = NEVER;
     }
     if (!remaining.isEmpty()) {
       String missing = String.join(", ", remaining);

@@ -1,5 +1,6 @@
 package com.thelivan.tlang;
 
+import com.thelivan.tlang.ast.Assign;
 import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.BinaryOp;
 import com.thelivan.tlang.ast.Binding;
@@ -12,6 +13,7 @@ import com.thelivan.tlang.ast.Declaration.Struct;
 import com.thelivan.tlang.ast.Declaration.Sum;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
+import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
@@ -23,10 +25,12 @@ import com.thelivan.tlang.ast.Paren;
 import com.thelivan.tlang.ast.Pipe;
 import com.thelivan.tlang.ast.Propagate;
 import com.thelivan.tlang.ast.RecordLiteral;
+import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.ast.Unary;
 import com.thelivan.tlang.ast.UnaryOp;
 import com.thelivan.tlang.ast.Variant;
+import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.Span;
 import com.thelivan.tlang.lexer.Token;
 import java.util.Arrays;
@@ -40,6 +44,8 @@ import javax.lang.model.SourceVersion;
 /** Lowers checked expressions in evaluation order so ? can return from the enclosing method. */
 final class JavaEmitter {
   record Output(String className, String source, String lineMap, boolean runnable) {}
+
+  private record Emitted(String value, boolean diverged) {}
 
   private final Checked checked;
   private final StringBuilder code = new StringBuilder();
@@ -96,8 +102,10 @@ final class JavaEmitter {
           for (Parameter param : f.parameters()) {
             guard(param);
           }
-          String result = block(f.body());
-          line(f.body().span(), "return " + result + ";");
+          Emitted body = block(f.body());
+          if (!body.diverged()) {
+            line(f.body().span(), "return " + body.value() + ";");
+          }
           indent--;
           line("}");
         }
@@ -284,21 +292,89 @@ final class JavaEmitter {
           };
       case Paren p -> expression(p.expression());
       case Block b -> {
+        if (checked.type(b).equals(Type.NEVER)) {
+          line("{");
+          indent++;
+          block(b);
+          indent--;
+          line("}");
+          yield "tlang.runtime.Unit.INSTANCE";
+        }
         String result = local();
         line(b.span(), java(checked.type(b)) + " " + result + ";");
         line("{");
-        assign(result, b);
+        indent++;
+        Emitted body = block(b);
+        if (!body.diverged()) {
+          line(b.span(), result + " = " + body.value() + ";");
+        }
+        indent--;
         line("}");
         yield result;
       }
       case Binding b -> {
         String value = expression(b.value());
-        if (!b.name().value().equals("_")) {
+        if (!checked.type(b.value()).equals(Type.NEVER) && !b.name().value().equals("_")) {
           line(b.span(), java(checked.type(b.value())) + " " + id(b.name()) + " = " + value + ";");
         }
         yield "tlang.runtime.Unit.INSTANCE";
       }
+      case Assign a -> {
+        String value = expression(a.value());
+        if (checked.type(a.value()).equals(Type.NEVER)) {
+          yield "tlang.runtime.Unit.INSTANCE";
+        }
+        String name =
+            switch (checked.target(a)) {
+              case Checked.Target.Local(var local) -> identifier(local);
+              default -> throw new IllegalStateException("Unexpected assign target " + a);
+            };
+        line(a.span(), name + " = " + value + ";");
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
+      case ForLoop loop -> {
+        String iterable = expression(loop.iterable());
+        String name = loop.variable().value().equals("_") ? local() : id(loop.variable());
+        line(loop.span(), "for (var " + name + " : " + iterable + ".values()) {");
+        indent++;
+        block(loop.body());
+        indent--;
+        line("}");
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
+      case WhileLoop loop -> {
+        line(loop.span(), "while (true) {");
+        indent++;
+        String condition = expression(loop.condition());
+        line(loop.condition().span(), "if (!(" + condition + ")) {");
+        indent++;
+        line("break;");
+        indent--;
+        line("}");
+        block(loop.body());
+        indent--;
+        line("}");
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
+      case Return ret -> {
+        if (ret.value().isEmpty()) {
+          line(ret.span(), "return tlang.runtime.Unit.INSTANCE;");
+        } else if (checked.type(ret.value().get()).equals(Type.NEVER)) {
+          expression(ret.value().get());
+        } else {
+          line(ret.span(), "return " + expression(ret.value().get()) + ";");
+        }
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
       case Conditional c -> {
+        if (checked.type(c).equals(Type.NEVER)) {
+          line(c.condition().span(), "if (" + expression(c.condition()) + ") {");
+          assign(null, c.thenBranch());
+          line("} else {");
+          assign(null, c.elseBranch());
+          line("}");
+          yield "tlang.runtime.Unit.INSTANCE";
+        }
         String result = local();
         line(c.span(), java(checked.type(c)) + " " + result + ";");
         line(c.condition().span(), "if (" + expression(c.condition()) + ") {");
@@ -342,6 +418,10 @@ final class JavaEmitter {
   private String invoke(Expression expr, List<Expression> arguments, Span span) {
     String args = arguments.stream().map(this::expression).collect(Collectors.joining(", "));
     return switch (checked.target(expr)) {
+      case Checked.Target.Panic() -> {
+        line(span, "throw new tlang.runtime.TPanicException(" + args + ");");
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
       case Checked.Target.Std(var fn) when fn.voidReturn() -> {
         line(span, fn.javaTarget() + "(" + args + ");");
         yield "tlang.runtime.Unit.INSTANCE";
@@ -357,25 +437,43 @@ final class JavaEmitter {
     return store(expr, "new " + variant(owner, name) + "(" + args + ")");
   }
 
-  private String block(Block block) {
+  private Emitted block(Block block) {
     String value = "tlang.runtime.Unit.INSTANCE";
     for (Expression item : block.items()) {
       value = expression(item);
+      if (checked.type(item).equals(Type.NEVER)) {
+        return new Emitted(value, true);
+      }
     }
-    return value;
+    return new Emitted(value, false);
   }
 
   private void assign(String result, Expression body) {
     indent++;
-    String value = body instanceof Block b ? block(b) : expression(body);
-    line(body.span(), result + " = " + value + ";");
+    boolean never = checked.type(body).equals(Type.NEVER);
+    if (body instanceof Block b) {
+      Emitted emitted = block(b);
+      if (result != null && !emitted.diverged() && !never) {
+        line(b.span(), result + " = " + emitted.value() + ";");
+      }
+    } else if (result == null || never) {
+      expression(body);
+    } else {
+      String value = expression(body);
+      line(body.span(), result + " = " + value + ";");
+    }
     indent--;
   }
 
   private String match(Match m) {
-    String result = local();
+    Type type = checked.type(m);
+    boolean never = type.equals(Type.NEVER);
+    String result = null;
+    if (!never) {
+      result = local();
+      line(m.span(), java(type) + " " + result + ";");
+    }
     Type subject = checked.type(m.subject());
-    line(m.span(), java(checked.type(m)) + " " + result + ";");
     line(m.span(), "switch (" + expression(m.subject()) + ") {");
     indent++;
     for (Match.Arm arm : m.arms()) {
@@ -392,7 +490,7 @@ final class JavaEmitter {
     }
     indent--;
     line("}");
-    return result;
+    return result == null ? "tlang.runtime.Unit.INSTANCE" : result;
   }
 
   private String propagate(Propagate p) {

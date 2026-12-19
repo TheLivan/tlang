@@ -5,8 +5,9 @@ import com.thelivan.tlang.lexer.Token;
 import java.util.Objects;
 import java.util.Optional;
 
-/** {@code let name [: Type] = value}. */
-public record Binding(Token name, Optional<TypeRef> annotation, Expression value, Span span)
+/** {@code (let | var) name [: Type] = value}. */
+public record Binding(
+    Token name, boolean mutable, Optional<TypeRef> annotation, Expression value, Span span)
     implements Expression {
   public Binding {
     Objects.requireNonNull(name);

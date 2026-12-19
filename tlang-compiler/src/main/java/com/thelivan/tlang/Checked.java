@@ -18,6 +18,8 @@ record Checked(Map<Expression, Type> types, Map<Expression, Target> targets) {
     record Variant(Type owner, String name) implements Target {}
 
     record Record(Declaration.Struct declaration) implements Target {}
+
+    record Panic() implements Target {}
   }
 
   static Checked empty() {

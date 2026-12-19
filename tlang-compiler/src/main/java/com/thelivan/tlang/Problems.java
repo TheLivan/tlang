@@ -93,6 +93,7 @@ record Problems(String file, String source, DiagnosticBag bag) {
   void mismatch(Span span, Type expected, Type actual) {
     if (!expected.equals(Type.UNKNOWN)
         && !actual.equals(Type.UNKNOWN)
+        && !actual.equals(Type.NEVER)
         && !expected.equals(actual)) {
       report(
           E202_TYPE_MISMATCH,

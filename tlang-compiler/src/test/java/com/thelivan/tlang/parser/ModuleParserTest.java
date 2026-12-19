@@ -5,15 +5,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.thelivan.tlang.ast.Assign;
+import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.Binding;
 import com.thelivan.tlang.ast.Block;
 import com.thelivan.tlang.ast.Call;
 import com.thelivan.tlang.ast.Conditional;
 import com.thelivan.tlang.ast.Declaration;
+import com.thelivan.tlang.ast.ForLoop;
+import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Name;
 import com.thelivan.tlang.ast.RecordLiteral;
+import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
+import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.DiagnosticBag;
 import com.thelivan.tlang.diag.ErrorCode;
 import com.thelivan.tlang.diag.Span;
@@ -145,6 +151,70 @@ class ModuleParserTest {
     assertEquals(new Span(4, 3, 4, 21), b.span());
     assertInstanceOf(Name.class, body.items().get(2));
     assertEquals(new Span(2, 21, 6, 2), body.span());
+  }
+
+  @Test
+  void parsesMutableBindingsAssignmentsAndLoops() {
+    var module =
+        parse(
+            """
+        module m
+        fn f(xs: List[Int]) {
+          var acc = 0
+          let limit = 2
+          for x in xs {
+            acc = acc + x
+          }
+          while acc > limit {
+            acc = acc - 1
+          }
+          return
+        }
+        """);
+    var body = only(Declaration.Function.class, module.declarations()).body();
+    assertEquals(5, body.items().size());
+    var acc = assertInstanceOf(Binding.class, body.items().get(0));
+    assertTrue(acc.mutable());
+    var limit = assertInstanceOf(Binding.class, body.items().get(1));
+    assertFalse(limit.mutable());
+    var loop = assertInstanceOf(ForLoop.class, body.items().get(2));
+    assertEquals("x", loop.variable().value());
+    assertEquals(new Span(5, 3, 7, 4), loop.span());
+    var assign = assertInstanceOf(Assign.class, loop.body().items().getFirst());
+    assertEquals("acc", assign.name().value());
+    var whileLoop = assertInstanceOf(WhileLoop.class, body.items().get(3));
+    assertEquals(new Span(8, 3, 10, 4), whileLoop.span());
+    var ret = assertInstanceOf(Return.class, body.items().get(4));
+    assertTrue(ret.value().isEmpty());
+  }
+
+  @Test
+  void returnExpressionMustStartOnTheSameLine() {
+    var module =
+        parse(
+            """
+        module m
+        fn value() -> Int {
+          return 1 + 2
+        }
+        fn bare() {
+          return
+          1
+        }
+        fn atBrace() {
+          return }
+        """);
+    var value = assertInstanceOf(Declaration.Function.class, module.declarations().get(0)).body();
+    assertEquals(1, value.items().size());
+    var ret = assertInstanceOf(Return.class, value.items().getFirst());
+    assertInstanceOf(Binary.class, ret.value().orElseThrow());
+    var bare = assertInstanceOf(Declaration.Function.class, module.declarations().get(1)).body();
+    assertEquals(2, bare.items().size());
+    assertTrue(assertInstanceOf(Return.class, bare.items().getFirst()).value().isEmpty());
+    assertInstanceOf(Literal.class, bare.items().get(1));
+    var atBrace = assertInstanceOf(Declaration.Function.class, module.declarations().get(2)).body();
+    assertEquals(1, atBrace.items().size());
+    assertTrue(assertInstanceOf(Return.class, atBrace.items().getFirst()).value().isEmpty());
   }
 
   @Test

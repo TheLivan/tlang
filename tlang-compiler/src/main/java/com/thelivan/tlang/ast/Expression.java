@@ -20,6 +20,10 @@ public sealed interface Expression
         InterpolatedString,
         Block,
         Binding,
+        Assign,
+        ForLoop,
+        WhileLoop,
+        Return,
         Match,
         Conditional {
 
