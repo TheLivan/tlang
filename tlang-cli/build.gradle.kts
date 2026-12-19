@@ -13,6 +13,11 @@ val nativeResources by tasks.registering(Sync::class) {
         include("tlang-runtime-*.jar")
         rename { "tlang-runtime.jar" }
     }
+    from(tasks.jar) { rename { "tlang-cli.jar" } }
+    from(configurations.runtimeClasspath) {
+        include("gson-*.jar")
+        rename { "gson.jar" }
+    }
     into(layout.buildDirectory.dir("nativeResources"))
 }
 

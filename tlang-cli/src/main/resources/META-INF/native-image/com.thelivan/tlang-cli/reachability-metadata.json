@@ -9,6 +9,8 @@
     { "type": "com.thelivan.tlang.diag.TextEdit", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true }
   ],
   "resources": [
-    { "glob": "tlang-runtime.jar" }
+    { "glob": "tlang-runtime.jar" },
+    { "glob": "tlang-cli.jar" },
+    { "glob": "gson.jar" }
   ]
 }

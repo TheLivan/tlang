@@ -1,5 +1,6 @@
 package com.thelivan.tlang.cli;
 
+import com.google.gson.JsonObject;
 import com.thelivan.tlang.Tlang;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.Severity;
@@ -17,7 +18,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ScopeType;
 
-@Command(name = "tlang", description = "Check, build and run tlang modules.")
+@Command(name = "tlang", description = "Check, build, run and test tlang modules.")
 public final class Main {
   static final int EXIT_OK = 0;
   static final int EXIT_ERROR = 1;
@@ -135,6 +136,75 @@ public final class Main {
       return Runner.launch(output, main, args == null ? List.of() : args, out);
     } finally {
       Runner.clean(output);
+    }
+  }
+
+  @Command(description = "Compile and run tests in a module or directory.")
+  int test(
+      @Parameters(paramLabel = "<path>") Path file,
+      @Option(names = "--json", description = "Print a structured test report.") boolean json,
+      @Option(
+              names = "--filter",
+              paramLabel = "<substring>",
+              defaultValue = "",
+              description = "Select tests by a substring of module::name.")
+          String filter)
+      throws IOException {
+    long start = System.nanoTime();
+    Path output = Files.createTempDirectory("tlang-test-");
+    try {
+      var diagnostics = Tlang.buildTests(file, output);
+      if (!diagnostics.isEmpty()) {
+        if (!json) {
+          return report(diagnostics);
+        }
+        out.println(
+            JsonRenderer.renderCheck(false, (System.nanoTime() - start) / 1_000_000L, diagnostics));
+        return EXIT_ERROR;
+      }
+      var result = Runner.tests(output, filter, json ? err : out);
+      int failed = result.getAsJsonArray("failures").size();
+      long elapsed = (System.nanoTime() - start) / 1_000_000L;
+      if (json) {
+        result.addProperty("ok", failed == 0);
+        result.addProperty("durationMs", elapsed);
+        result.addProperty("failed", failed);
+        out.println(result);
+      } else {
+        for (var failure : result.getAsJsonArray("failures")) {
+          printFailure(failure.getAsJsonObject());
+        }
+        out.printf(
+            "%d passed, %d failed (%d ms)%n", result.get("passed").getAsInt(), failed, elapsed);
+      }
+      return failed == 0 ? EXIT_OK : EXIT_ERROR;
+    } finally {
+      Runner.clean(output);
+    }
+  }
+
+  private void printFailure(JsonObject failure) {
+    out.printf(
+        "FAIL %s (%s:%d)%n",
+        failure.get("test").getAsString(),
+        failure.get("file").getAsString(),
+        failure.get("line").getAsInt());
+    if (failure.has("message")) {
+      out.println("  " + failure.get("message").getAsString());
+    }
+    if (failure.has("expression")) {
+      out.println("  assert " + failure.get("expression").getAsString());
+      if (failure.has("diff")) {
+        var diff = failure.getAsJsonObject("diff");
+        String path = diff.get("path").getAsString();
+        out.printf(
+            "  %s%sactual %s, expected %s%n",
+            path, path.isEmpty() ? "" : ": ", diff.get("actual"), diff.get("expected"));
+      } else {
+        out.printf(
+            "  left %s, right %s%n",
+            failure.get("left").getAsString(), failure.get("right").getAsString());
+      }
     }
   }
 

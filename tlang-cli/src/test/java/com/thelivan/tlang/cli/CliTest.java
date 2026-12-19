@@ -54,7 +54,7 @@ class CliTest {
       throws IOException, InterruptedException {
     var command = new ProcessBuilder(executable);
     command.command().addAll(List.of(args));
-    if (args.length > 0 && args[0].equals("run")) {
+    if (args.length > 0 && (args[0].equals("run") || args[0].equals("test"))) {
       command.environment().put("JAVA_HOME", System.getProperty("java.home"));
     } else {
       command.environment().remove("JAVA_HOME");
@@ -198,6 +198,230 @@ class CliTest {
     assertEquals("Some", match.getAsJsonArray("candidates").get(0).getAsString());
   }
 
+  private static JsonObject testReport(RunResult result, int passed, int failed) {
+    assertEquals(failed == 0 ? Main.EXIT_OK : Main.EXIT_ERROR, result.exitCode(), result.stderr());
+    var report = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertEquals(Set.of("ok", "durationMs", "passed", "failed", "failures"), report.keySet());
+    assertEquals(failed == 0, report.get("ok").getAsBoolean());
+    assertTrue(report.get("durationMs").getAsLong() >= 0);
+    assertEquals(passed, report.get("passed").getAsInt());
+    assertEquals(failed, report.get("failed").getAsInt());
+    assertEquals(failed, report.getAsJsonArray("failures").size());
+    return report;
+  }
+
+  @Test
+  void runsPassingTestsWithoutMain(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("pass.tl");
+    Files.writeString(
+        file,
+        """
+        module pass
+        test "works without main" {
+          var n = 0
+          assert { n = n + 1
+            n } == 1, panic("message should be lazy")
+          assert n == 1
+        }
+        """);
+
+    testReport(invoke("test", "--json", file.toString()), 1, 0);
+  }
+
+  @Test
+  void reportsNestedPowerAssertDiffInJson(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("fail.tl");
+    Files.writeString(
+        file,
+        """
+        module fail
+        import std.map
+        record Account { name: Str, balance: Int, frozen: Bool }
+        test "updates nested balance" {
+          let accounts = map.put(#{}, "alice", Account { name: "alice", balance: 1000, frozen: false })
+          assert map.get(accounts, "alice") == Some(Account { name: "alice", balance: 700, frozen: false })
+        }
+        """);
+
+    RunResult result = invoke("test", "--json", file.toString());
+
+    assertEquals("", result.stderr());
+    var failure = testReport(result, 0, 1).getAsJsonArray("failures").get(0).getAsJsonObject();
+    assertEquals(
+        Set.of("test", "kind", "file", "line", "expression", "left", "right", "diff"),
+        failure.keySet());
+    assertEquals("fail::updates nested balance", failure.get("test").getAsString());
+    assertEquals("ASSERTION_FAILED", failure.get("kind").getAsString());
+    assertEquals(file.toString(), failure.get("file").getAsString());
+    assertEquals(6, failure.get("line").getAsInt());
+    assertEquals(
+        "map.get(accounts, \"alice\") == "
+            + "Some(Account { name: \"alice\", balance: 700, frozen: false })",
+        failure.get("expression").getAsString());
+    assertEquals(
+        "Some(Account { name: \"alice\", balance: 1000, frozen: false })",
+        failure.get("left").getAsString());
+    assertEquals(
+        "Some(Account { name: \"alice\", balance: 700, frozen: false })",
+        failure.get("right").getAsString());
+    JsonObject diff = failure.getAsJsonObject("diff");
+    assertEquals(Set.of("path", "actual", "expected"), diff.keySet());
+    assertEquals("Some.value.balance", diff.get("path").getAsString());
+    assertEquals(1000L, diff.get("actual").getAsLong());
+    assertEquals(700L, diff.get("expected").getAsLong());
+  }
+
+  @Test
+  void filtersTestsBySubstringAcrossDirectory(@TempDir Path dir) throws IOException {
+    Path suite = dir.resolve("suite");
+    writeModule(
+        suite,
+        "alpha.tl",
+        """
+        module alpha
+        test "keeps apple" { assert true }
+        test "skips pear" { assert false }
+        """);
+    writeModule(
+        suite,
+        "beta.tl",
+        """
+        module beta
+        test "keeps pineapple" { assert true }
+        test "skips plum" { assert false }
+        """);
+
+    testReport(invoke("test", "--json", "--filter", "apple", suite.toString()), 2, 0);
+  }
+
+  @Test
+  void ioTestPrintingDoesNotCorruptJson(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("noisy.tl");
+    Files.writeString(
+        file,
+        """
+        module noisy
+        import std.io
+        io test "prints without corrupting json" {
+          io.println("noise from io test")
+          assert true
+        }
+        """);
+
+    RunResult result = invoke("test", "--json", file.toString());
+
+    testReport(result, 1, 0);
+    assertTrue(result.stderr().contains("noise from io test"));
+  }
+
+  @Test
+  void catchesPanicsAndDivisionByZeroSoLaterTestsRun(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("crashes.tl");
+    Files.writeString(
+        file,
+        """
+        module crashes
+        fn divide(a: Int, b: Int) -> Int { a / b }
+        test "explicit panic" {
+          panic("boom")
+        }
+        test "division by zero" {
+          let _ = divide(10, 0)
+          assert true
+        }
+        test "runs after panics" {
+          assert true
+        }
+        """);
+
+    RunResult result = invoke("test", "--json", file.toString());
+
+    var failures = testReport(result, 1, 2).getAsJsonArray("failures");
+    assertEquals(
+        "crashes::explicit panic", failures.get(0).getAsJsonObject().get("test").getAsString());
+    assertEquals(
+        "crashes::division by zero", failures.get(1).getAsJsonObject().get("test").getAsString());
+    assertEquals(2, failures.get(1).getAsJsonObject().get("line").getAsInt());
+    for (var element : failures) {
+      assertEquals("PANIC", element.getAsJsonObject().get("kind").getAsString());
+    }
+  }
+
+  @Test
+  void impurePureTestFailsWithSameE301AsCheck(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("bad.tl");
+    Files.writeString(
+        file,
+        """
+        module bad
+        import std.io
+        test "pure cannot print" {
+          io.println("oops")
+        }
+        """);
+
+    RunResult checkResult = invoke("check", "--json", file.toString());
+    RunResult testResult = invoke("test", "--json", file.toString());
+
+    assertEquals(Main.EXIT_ERROR, checkResult.exitCode());
+    assertEquals(Main.EXIT_ERROR, testResult.exitCode());
+    assertEquals("", checkResult.stderr());
+    assertEquals("", testResult.stderr());
+    JsonObject checkRoot = JsonParser.parseString(checkResult.stdout()).getAsJsonObject();
+    JsonObject testRoot = JsonParser.parseString(testResult.stdout()).getAsJsonObject();
+    assertFalse(testRoot.get("ok").getAsBoolean());
+    JsonArray diagnostics = testRoot.getAsJsonArray("diagnostics");
+    assertEquals(checkRoot.getAsJsonArray("diagnostics"), diagnostics);
+    assertFalse(diagnostics.isEmpty());
+    assertEquals(
+        "E301_IMPURE_CALL", diagnostics.get(0).getAsJsonObject().get("code").getAsString());
+  }
+
+  @Test
+  void humanReportShowsFailingTestAndCounts(@TempDir Path tempDir) throws IOException {
+    Path file = tempDir.resolve("human.tl");
+    Files.writeString(
+        file,
+        """
+        module human
+        test "passes quietly" { assert true }
+        test "fails visibly" { assert 1 == 2 }
+        """);
+
+    RunResult result = invoke("test", file.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    String output = result.stdout() + result.stderr();
+    assertTrue(output.contains("fails visibly"), output);
+    assertTrue(output.contains("1 passed, 1 failed"), output);
+  }
+
+  @Test
+  void locatesOverflowInImportedSourceAndReportsComparisonValues(@TempDir Path root)
+      throws IOException {
+    writeModule(
+        root, "shop/pricing.tl", "module shop.pricing\npub fn inc(n: Int) -> Int { n + 1 }");
+    writeModule(
+        root,
+        "shop/cart.tl",
+        """
+        module shop.cart
+        import shop.pricing
+        test "overflow" { let _ = pricing.inc(9223372036854775807) }
+        test "comparison" { assert 10 >= 12, "too small" }
+        """);
+    var failures =
+        testReport(invoke("test", "--json", root.toString()), 0, 2).getAsJsonArray("failures");
+    var panic = failures.get(0).getAsJsonObject();
+    assertEquals("PANIC", panic.get("kind").getAsString());
+    assertEquals(root.resolve("shop/pricing.tl").toString(), panic.get("file").getAsString());
+    assertEquals(2, panic.get("line").getAsInt());
+    var comparison = failures.get(1).getAsJsonObject();
+    assertEquals("too small", comparison.get("message").getAsString());
+    assertEquals("10", comparison.get("left").getAsString());
+    assertEquals("12", comparison.get("right").getAsString());
+  }
+
   @Test
   void buildValidSourceWritesToExplicitOutputDir(@TempDir Path tempDir) throws IOException {
     Path file = tempDir.resolve("demo.tl");
@@ -243,11 +467,15 @@ class CliTest {
     var root = invoke("--help");
     assertEquals(Main.EXIT_OK, root.exitCode());
     assertTrue(root.stdout().contains("Commands:"));
-    for (String command : List.of("build", "check", "run")) {
+    for (String command : List.of("build", "check", "run", "test")) {
       var result = invoke(command, "--help");
       assertEquals(Main.EXIT_OK, result.exitCode());
       assertTrue(result.stdout().contains("Usage: tlang " + command));
       assertEquals("", result.stderr());
+      if (command.equals("test")) {
+        assertTrue(result.stdout().contains("--filter"));
+        assertTrue(result.stdout().contains("--json"));
+      }
     }
   }
 
@@ -436,7 +664,14 @@ class CliTest {
         List.of("build", "demo.tl", "-o"),
         List.of("build", "demo.tl", "-o", "a", "-o", "b"),
         List.of("build", "--json", "demo.tl"),
-        List.of("build", "a.tl", "b.tl"));
+        List.of("build", "a.tl", "b.tl"),
+        List.of("test"),
+        List.of("test", "--json"),
+        List.of("test", "--filter", "x"),
+        List.of("test", "--filter"),
+        List.of("test", "--unknown", "demo.tl"),
+        List.of("test", "--json", "--json", "demo.tl"),
+        List.of("test", "a.tl", "b.tl"));
   }
 
   @ParameterizedTest
