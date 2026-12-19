@@ -20,6 +20,7 @@ import com.thelivan.tlang.ast.Member;
 import com.thelivan.tlang.ast.Name;
 import com.thelivan.tlang.ast.Parameter;
 import com.thelivan.tlang.ast.Paren;
+import com.thelivan.tlang.ast.Pipe;
 import com.thelivan.tlang.ast.Propagate;
 import com.thelivan.tlang.ast.RecordLiteral;
 import com.thelivan.tlang.ast.SourceModule;
@@ -40,8 +41,7 @@ import javax.lang.model.SourceVersion;
 final class JavaEmitter {
   record Output(String className, String source, String lineMap, boolean runnable) {}
 
-  private final Map<Expression, Type> types;
-  private final Symbols symbols;
+  private final Checked checked;
   private final StringBuilder code = new StringBuilder();
   private final StringBuilder lines =
       new StringBuilder("javaLine\tjavaCol\tstartLine\tstartCol\tendLine\tendCol\n");
@@ -49,9 +49,8 @@ final class JavaEmitter {
   private int lineNumber;
   private int nextLocal;
 
-  JavaEmitter(Symbols symbols, Map<Expression, Type> types) {
-    this.symbols = symbols;
-    this.types = types;
+  JavaEmitter(Checked checked) {
+    this.checked = checked;
   }
 
   Output emit(SourceModule module) {
@@ -105,9 +104,13 @@ final class JavaEmitter {
       }
     }
     boolean runnable =
-        symbols.declarations.get("main") instanceof Function main
-            && main.parameters().isEmpty()
-            && Type.from(main.result()).equals(Type.UNIT);
+        module.declarations().stream()
+            .anyMatch(
+                decl ->
+                    decl instanceof Function main
+                        && main.name().value().equals("main")
+                        && main.parameters().isEmpty()
+                        && Type.from(main.result()).equals(Type.UNIT));
     if (runnable) {
       line("");
       line("public static void main(java.lang.String[] args) { main(); }");
@@ -218,7 +221,8 @@ final class JavaEmitter {
 
   private String store(Expression expr, String value) {
     String name = local();
-    line(expr.span(), java(types.get(expr)) + " " + name + " = " + value + ";");
+    Span span = expr instanceof Pipe pipe ? pipe.step().span() : expr.span();
+    line(span, java(checked.type(expr)) + " " + name + " = " + value + ";");
     return name;
   }
 
@@ -265,17 +269,23 @@ final class JavaEmitter {
         }
         yield store(string, parts.toString());
       }
-      case Name n when n.identifier().value().equals("None") -> construct(expr, "None", "");
-      case Name n -> id(n.identifier());
-      case Member m
-          when m.target() instanceof Name n
-              && symbols.declarations.get(n.identifier().value()) instanceof Sum ->
-          construct(m, Symbols.path(m), "");
-      case Member m -> store(m, expression(m.target()) + "." + id(m.name()) + "()");
+      case Name n ->
+          switch (checked.target(n)) {
+            case Checked.Target.Local(var name) -> identifier(name);
+            case Checked.Target.Variant(var owner, var name) -> construct(n, owner, name, "");
+            default -> throw new IllegalStateException("Unexpected name target " + n);
+          };
+      case Member m ->
+          switch (checked.target(m)) {
+            case Checked.Target.Variant(var owner, var name) -> construct(m, owner, name, "");
+            case Checked.Target.Field(var name) ->
+                store(m, expression(m.target()) + "." + identifier(name) + "()");
+            default -> throw new IllegalStateException("Unexpected member target " + m);
+          };
       case Paren p -> expression(p.expression());
       case Block b -> {
         String result = local();
-        line(b.span(), java(types.get(b)) + " " + result + ";");
+        line(b.span(), java(checked.type(b)) + " " + result + ";");
         line("{");
         assign(result, b);
         line("}");
@@ -284,13 +294,13 @@ final class JavaEmitter {
       case Binding b -> {
         String value = expression(b.value());
         if (!b.name().value().equals("_")) {
-          line(b.span(), java(types.get(b.value())) + " " + id(b.name()) + " = " + value + ";");
+          line(b.span(), java(checked.type(b.value())) + " " + id(b.name()) + " = " + value + ";");
         }
         yield "tlang.runtime.Unit.INSTANCE";
       }
       case Conditional c -> {
         String result = local();
-        line(c.span(), java(types.get(c)) + " " + result + ";");
+        line(c.span(), java(checked.type(c)) + " " + result + ";");
         line(c.condition().span(), "if (" + expression(c.condition()) + ") {");
         assign(result, c.thenBranch());
         line("} else {");
@@ -300,39 +310,27 @@ final class JavaEmitter {
       }
       case Match m -> match(m);
       case Propagate p -> propagate(p);
-      case Call c -> {
-        String name = Symbols.path(c.callee());
-        String args =
-            c.arguments().stream().map(this::expression).collect(Collectors.joining(", "));
-        if (name.equals("io.println")) {
-          line(c.span(), "java.lang.System.out.println(" + args + ");");
-          yield "tlang.runtime.Unit.INSTANCE";
-        }
-        if (name.startsWith("str.")) {
-          yield store(c, "tlang.std.StdStr." + name.substring("str.".length()) + "(" + args + ")");
-        }
-        if (symbols.declarations.get(name) instanceof Function) {
-          yield store(c, identifier(name) + "(" + args + ")");
-        }
-        yield construct(c, name, args);
-      }
+      case Call c -> invoke(c, c.arguments(), c.span());
+      case Pipe p -> invoke(p, p.arguments(), p.step().span());
       case RecordLiteral r -> {
         Map<String, String> values = new HashMap<>();
         for (FieldInit field : r.fields()) {
           values.put(field.name().value(), expression(field.value()));
         }
-        Struct s = (Struct) symbols.declarations.get(types.get(r).name());
+        if (!(checked.target(r) instanceof Checked.Target.Record(Struct s))) {
+          throw new IllegalStateException("Unexpected record target " + r);
+        }
         String args =
             s.fields().stream()
                 .map(p -> values.get(p.name().value()))
                 .collect(Collectors.joining(", "));
-        yield construct(r, s.name().value(), args);
+        yield construct(r, checked.type(r), s.name().value(), args);
       }
       case Unary u -> {
         String operand = expression(u.expression());
         yield store(
             u,
-            types.get(u).equals(Type.INT)
+            checked.type(u).equals(Type.INT)
                 ? "java.lang.Math.negateExact(" + operand + ")"
                 : (u.operation() == UnaryOp.NOT ? "!" : "-") + "(" + operand + ")");
       }
@@ -341,8 +339,22 @@ final class JavaEmitter {
     };
   }
 
-  private String construct(Expression expr, String name, String args) {
-    return store(expr, "new " + variant(types.get(expr), name) + "(" + args + ")");
+  private String invoke(Expression expr, List<Expression> arguments, Span span) {
+    String args = arguments.stream().map(this::expression).collect(Collectors.joining(", "));
+    return switch (checked.target(expr)) {
+      case Checked.Target.Std(var fn) when fn.voidReturn() -> {
+        line(span, fn.javaTarget() + "(" + args + ");");
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
+      case Checked.Target.Std(var fn) -> store(expr, fn.javaTarget() + "(" + args + ")");
+      case Checked.Target.Function(var name) -> store(expr, identifier(name) + "(" + args + ")");
+      case Checked.Target.Variant(var owner, var name) -> construct(expr, owner, name, args);
+      default -> throw new IllegalStateException("Unexpected call target " + expr);
+    };
+  }
+
+  private String construct(Expression expr, Type owner, String name, String args) {
+    return store(expr, "new " + variant(owner, name) + "(" + args + ")");
   }
 
   private String block(Block block) {
@@ -362,8 +374,8 @@ final class JavaEmitter {
 
   private String match(Match m) {
     String result = local();
-    Type subject = types.get(m.subject());
-    line(m.span(), java(types.get(m)) + " " + result + ";");
+    Type subject = checked.type(m.subject());
+    line(m.span(), java(checked.type(m)) + " " + result + ";");
     line(m.span(), "switch (" + expression(m.subject()) + ") {");
     indent++;
     for (Match.Arm arm : m.arms()) {
@@ -384,7 +396,7 @@ final class JavaEmitter {
   }
 
   private String propagate(Propagate p) {
-    Type type = types.get(p.operand());
+    Type type = checked.type(p.operand());
     boolean option = type.name().equals("Option");
     String operand = expression(p.operand());
     String ok = local();
@@ -423,7 +435,7 @@ final class JavaEmitter {
     }
     String right = expression(b.right());
     String args = "(" + left + ", " + right + ")";
-    boolean exact = types.get(b.left()).equals(Type.INT);
+    boolean exact = checked.type(b.left()).equals(Type.INT);
     return store(
         b,
         switch (b.operation()) {

@@ -252,6 +252,65 @@ class CliTest {
   }
 
   @Test
+  void pipesEvaluateInputsOnceBeforeOtherArguments(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("pipeline.tl");
+    Files.writeString(
+        file,
+        """
+        module pipeline
+        import std.io
+        import std.str
+        io fn log(n: Int) -> Int {
+          io.println("${n}")
+          n
+        }
+        fn subtract(a: Int, b: Int) -> Int { a - b }
+        io fn main() {
+          log(7)
+            |> subtract(log(3))
+            |> str.fromInt()
+            |> io.println()
+          let n: Result[Int, Str] = 42 |> Ok()
+          io.println("${n}")
+        }
+        """);
+    var result = invoke("run", file.toString());
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals(List.of("7", "3", "4", "Ok(42)"), result.stdout().lines().toList());
+  }
+
+  @Test
+  void runsListFunctionsAndPropagatesMissingItems(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("lists.tl");
+    Files.writeString(
+        file,
+        """
+        module lists
+        import std.list
+        import std.io
+        fn second(xs: List[Int]) -> Option[Int] {
+          let n = list.get(xs, 1)?
+          Some(n * 2)
+        }
+        io fn main() {
+          let xs = list.range(1, 4)
+          let ys = xs |> list.push(4) |> list.concat([5])
+          io.println("${xs} ${list.len(ys)} ${list.sum(ys)}")
+          io.println("${second(ys)} ${second([])} ${list.isEmpty(xs)}")
+          let names = list.push([], "Ada")
+          let values: List[Option[Int]] = [] |> list.push(None) |> list.concat([Some(5)])
+          io.println("${values}")
+          io.println("${list.get(names, 0)} ${list.get(names, -1)}")
+        }
+        """);
+    var result = invoke("run", file.toString());
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals(
+        List.of("[1, 2, 3] 5 15", "Some(4) None false", "[None, Some(5)]", "Some(Ada) None"),
+        result.stdout().lines().toList());
+  }
+
+  @Test
   void runsStringFunctionsAndPropagatesParseErrors(@TempDir Path dir) throws IOException {
     Path file = dir.resolve("strings.tl");
     Files.writeString(

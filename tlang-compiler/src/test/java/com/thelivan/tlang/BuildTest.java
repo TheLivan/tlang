@@ -47,6 +47,24 @@ class BuildTest {
   }
 
   @Test
+  void mapsEachPipelineStepToItsOwnCall() throws IOException {
+    String source =
+        """
+        module demo
+        import std.str
+        fn size(s: Str) -> Int {
+          s
+            |> str.trim()
+            |> str.len()
+        }
+        """;
+    assertEquals(List.of(), Tlang.build("demo.tl", source, output));
+    var lines = Files.readAllLines(output.resolve("sources/demo.java.map.tsv"));
+    assertTrue(lines.stream().anyMatch(line -> line.endsWith("\t5\t8\t5\t18")));
+    assertTrue(lines.stream().anyMatch(line -> line.endsWith("\t6\t8\t6\t17")));
+  }
+
+  @Test
   void checkedArithmeticAndSourceLocations() throws Exception {
     String source =
         """

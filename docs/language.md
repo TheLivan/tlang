@@ -34,6 +34,34 @@ pub fn total(input: Str, price: Int) -> Result[Int, Str] {
 
 Here `?` returns the parse error immediately. Only a successful parse reaches the quantity check.
 
+## Lists and pipelines
+
+The pipe operator passes the value on its left as the first argument of the next call. For example, `xs |> list.push(4)` means `list.push(xs, 4)`. Each step runs once, from left to right.
+
+```tlang
+module totals
+
+import std.io
+import std.list
+
+io fn main() {
+  let total = list.range(1, 4)
+    |> list.push(4)
+    |> list.sum()
+  io.println("Total: ${total}")
+}
+```
+
+This prints `Total: 10`. The range produces `[1, 2, 3]` and `push` returns a new list with `4` appended.
+
+| Function | Behavior |
+| --- | --- |
+| `list.isEmpty(xs)`, `list.len(xs)` | Test for an empty list or count its elements. |
+| `list.get(xs, i)` | Returns `Some(value)` at a zero-based index or `None` if the index is negative or out of bounds. |
+| `list.push(xs, value)`, `list.concat(xs, ys)` | Append one element or join two lists of the same element type. Both preserve the original lists. |
+| `list.range(start, end)` | Builds an ascending list of integers up to but excluding `end`. The list is empty when `start >= end`. |
+| `list.sum(xs)` | Adds integers with overflow checks. An empty list sums to zero. |
+
 ## Strings and output
 
 Import `std.io` to call `io.println`. It accepts a `Str`. Use interpolation for other types, as in `io.println("Total: ${total}")`. String concatenation with `+` requires two strings.
@@ -52,4 +80,4 @@ Import `std.str` for the following pure functions.
 
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. The compiler currently supports flat match patterns and imports from `std.io` and `std.str`. Multi-module builds, user-defined generics, contracts and calls into arbitrary Java code are still pending. The parser recognizes pipelines, map literals and `with` updates, but the compiler cannot build them yet.
+The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. The compiler currently supports flat match patterns and the functions from `std.io`, `std.list` and `std.str` described above. Lambdas, `list.map`, `list.filter`, `list.fold`, multi-module builds, user-defined generics, contracts and calls into arbitrary Java code are still pending. The parser recognizes map literals and `with` updates, but the compiler cannot build them yet.

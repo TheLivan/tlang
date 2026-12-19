@@ -110,6 +110,27 @@ class CheckerTest {
   }
 
   @Test
+  void checksPipeInputsAndPointsAtTheFailingStep() {
+    error(
+        "import std.str\nfn f() -> Int { 42 |> str.len() }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 17, 3, 19));
+    var arity =
+        error(
+            "import std.str\nfn f() -> Str { 1 |> str.fromInt(2) }",
+            E203_WRONG_ARITY,
+            new Span(3, 22, 3, 36));
+    assertEquals("2", arity.found());
+    var effect =
+        error(
+            "import std.io\nfn f() { \"x\" |> io.println() }",
+            E301_IMPURE_CALL,
+            new Span(3, 17, 3, 29));
+    assertEquals(
+        new TextEdit(new Span(3, 1, 3, 3), "io fn"), effect.suggestedFixes().getFirst().edit());
+  }
+
+  @Test
   void unknownImport() {
     error("import std.math", E102_UNKNOWN_MODULE, new Span(2, 8, 2, 16));
   }

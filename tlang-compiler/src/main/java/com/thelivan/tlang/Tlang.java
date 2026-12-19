@@ -1,6 +1,5 @@
 package com.thelivan.tlang;
 
-import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.DiagnosticBag;
@@ -12,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaFileObject;
@@ -47,7 +45,7 @@ public final class Tlang {
     if (!checked.diagnostics().isEmpty()) {
       return new BuildResult(checked.diagnostics(), Optional.empty());
     }
-    var generated = new JavaEmitter(checked.symbols(), checked.types()).emit(checked.module());
+    var generated = new JavaEmitter(checked.checked()).emit(checked.module());
     String relative = generated.className().replace('.', '/');
     Path java = output.resolve("sources").resolve(relative + ".java");
     Files.createDirectories(java.getParent());
@@ -59,20 +57,16 @@ public final class Tlang {
         generated.runnable() ? Optional.of(generated.className()) : Optional.empty());
   }
 
-  private record Analysis(
-      SourceModule module,
-      Symbols symbols,
-      Map<Expression, Type> types,
-      List<Diagnostic> diagnostics) {}
+  private record Analysis(SourceModule module, Checked checked, List<Diagnostic> diagnostics) {}
 
   private static Analysis analyze(String file, String source, boolean build) {
     var bag = new DiagnosticBag();
     SourceModule module = Parser.parseModule(file, source, bag);
     var problems = new Problems(file, source, bag);
     var symbols = new Symbols(module, problems);
-    Map<Expression, Type> types =
-        bag.hasErrors() ? Map.of() : new Checker(symbols, problems, build).check(module);
-    return new Analysis(module, symbols, types, bag.diagnostics());
+    Checked checked =
+        bag.hasErrors() ? Checked.empty() : new Checker(symbols, problems, build).check(module);
+    return new Analysis(module, checked, bag.diagnostics());
   }
 
   private static void compile(Path java, Path output) throws IOException {

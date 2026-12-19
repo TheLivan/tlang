@@ -43,6 +43,7 @@ import com.thelivan.tlang.ast.Member;
 import com.thelivan.tlang.ast.Name;
 import com.thelivan.tlang.ast.Parameter;
 import com.thelivan.tlang.ast.Paren;
+import com.thelivan.tlang.ast.Pipe;
 import com.thelivan.tlang.ast.Propagate;
 import com.thelivan.tlang.ast.RecordLiteral;
 import com.thelivan.tlang.ast.SourceModule;
@@ -62,6 +63,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 final class Checker {
@@ -69,6 +71,7 @@ final class Checker {
   private final boolean build;
   private final Problems problems;
   private final Map<Expression, Type> types = new IdentityHashMap<>();
+  private final Map<Expression, Checked.Target> targets = new IdentityHashMap<>();
   private final Map<String, Type> locals = new LinkedHashMap<>();
   private final Map<String, Token> unused = new LinkedHashMap<>();
   private Function function;
@@ -82,9 +85,9 @@ final class Checker {
     this.problems = problems;
   }
 
-  Map<Expression, Type> check(SourceModule module) {
+  Checked check(SourceModule module) {
     for (Token token : module.imports()) {
-      if (!token.value().equals("std.io") && !token.value().equals("std.str")) {
+      if (!Stdlib.hasModule(token.value())) {
         problems.error(E102_UNKNOWN_MODULE, token.span(), "Unknown module '" + token.value() + "'");
       } else if (imports.putIfAbsent(token.value(), token) != null) {
         problems.error(E104_DUPLICATE_DECLARATION, token.span(), "Duplicate import");
@@ -107,7 +110,7 @@ final class Checker {
         problems.error(E108_UNUSED_IMPORT, token.span(), "Unused import '" + token.value() + "'");
       }
     }
-    return types;
+    return new Checked(types, targets);
   }
 
   private void bind(Token token, Type type) {
@@ -153,26 +156,34 @@ final class Checker {
             yield STR;
           }
           case Name n when n.identifier().value().equals("None") ->
-              construct(n, List.of(), expected);
+              construct(n, n, List.of(), n.span(), expected);
           case Name n -> {
             String name = n.identifier().value();
             unused.remove(name);
-            yield locals.containsKey(name)
-                ? locals.get(name)
-                : problems.unknown(n.identifier(), locals.keySet());
+            if (locals.containsKey(name)) {
+              targets.put(n, new Checked.Target.Local(name));
+              yield locals.get(name);
+            }
+            yield problems.unknown(n.identifier(), locals.keySet());
           }
-          case Call call -> call(call, expected);
+          case Call call -> call(call, call.callee(), call.arguments(), call.span(), expected);
+          case Pipe pipe ->
+              call(pipe, pipe.step().callee(), pipe.arguments(), pipe.step().span(), expected);
           case Member m
               when m.target() instanceof Name n
                   && symbols.declarations.get(n.identifier().value()) instanceof Sum ->
-              construct(m, List.of(), expected);
+              construct(m, m, List.of(), m.span(), expected);
           case Member m -> {
             Type owner = check(m.target(), UNKNOWN);
             List<Parameter> fields =
                 symbols.declarations.get(owner.name()) instanceof Struct s ? s.fields() : List.of();
             yield fields.stream()
                 .filter(p -> p.name().value().equals(m.name().value()))
-                .map(p -> Type.from(p.type()))
+                .map(
+                    p -> {
+                      targets.put(m, new Checked.Target.Field(p.name().value()));
+                      return Type.from(p.type());
+                    })
                 .findFirst()
                 .orElseGet(
                     () ->
@@ -270,7 +281,7 @@ final class Checker {
         element = actual;
       }
     }
-    return new Type("List", List.of(element));
+    return listType(element);
   }
 
   private Type literal(Literal literal) {
@@ -338,17 +349,19 @@ final class Checker {
     return new TextEdit(b.right().span(), "\"" + value);
   }
 
-  private Type call(Call call, Type expected) {
-    String name = Symbols.path(call.callee());
+  private Type call(
+      Expression expr, Expression callee, List<Expression> args, Span span, Type expected) {
+    String name = Symbols.path(callee);
     if (symbols.declarations.get(name) instanceof Function f) {
       if (f.io()) {
-        effect(call, name);
+        effect(span, name);
       }
-      arguments(call, Symbols.types(f.parameters()));
+      arguments(span, args, Symbols.types(f.parameters()));
+      targets.put(expr, new Checked.Target.Function(name));
       return Type.from(f.result());
     }
     if (name.equals("todo")) {
-      problems.arity(call.span(), 0, call.arguments().size());
+      problems.arity(span, 0, args.size());
       problems
           .bag()
           .add(
@@ -356,7 +369,7 @@ final class Checker {
                   build ? ErrorCode.E401_TODO_IN_BUILD : ErrorCode.W401,
                   build ? Severity.ERROR : Severity.WARNING,
                   problems.file(),
-                  call.span(),
+                  span,
                   "Replace todo() before building",
                   "",
                   "todo()",
@@ -364,39 +377,123 @@ final class Checker {
                   List.of()));
       return expected;
     }
-    if (call.callee() instanceof Member member && member.target() instanceof Name n) {
+    if (callee instanceof Member member && member.target() instanceof Name n) {
       String module = "std." + n.identifier().value();
       if (imports.containsKey(module)) {
         usedImports.add(module);
-        return standardCall(call, name);
+        return standardCall(expr, callee, args, span, module, member.name().value(), expected);
       }
     }
-    return construct(call, call.arguments(), expected);
+    return construct(expr, callee, args, span, expected);
   }
 
-  private Type standardCall(Call call, String name) {
-    return switch (name) {
-      case "io.println" -> {
-        effect(call, name);
-        yield signature(call, UNIT, STR);
+  private Type standardCall(
+      Expression expr,
+      Expression callee,
+      List<Expression> args,
+      Span span,
+      String module,
+      String member,
+      Type expected) {
+    Optional<Stdlib.Function> found = Stdlib.lookup(module, member);
+    if (found.isEmpty()) {
+      return unknownCall(callee, args);
+    }
+    Stdlib.Function fn = found.get();
+    if (fn.io()) {
+      effect(span, Symbols.path(callee));
+    }
+    targets.put(expr, new Checked.Target.Std(fn));
+    return switch (fn.signature()) {
+      case Stdlib.Signature.Fixed(var params, var result) -> {
+        arguments(span, args, params);
+        yield result;
       }
-      case "str.len" -> signature(call, INT, STR);
-      case "str.isEmpty" -> signature(call, BOOL, STR);
-      case "str.trim" -> signature(call, STR, STR);
-      case "str.split" -> signature(call, new Type("List", List.of(STR)), STR, STR);
-      case "str.join" -> signature(call, STR, new Type("List", List.of(STR)), STR);
-      case "str.startsWith", "str.endsWith", "str.contains" -> signature(call, BOOL, STR, STR);
-      case "str.parseInt" -> signature(call, new Type("Result", List.of(INT, STR)), STR);
-      case "str.parseFloat" -> signature(call, new Type("Result", List.of(FLOAT, STR)), STR);
-      case "str.fromInt" -> signature(call, STR, INT);
-      case "str.fromFloat" -> signature(call, STR, FLOAT);
-      default -> unknownCall(call.callee(), call.arguments());
+      case Stdlib.Signature.ListGeneric list -> listCall(span, args, list, expected);
     };
   }
 
-  private Type signature(Call call, Type result, Type... params) {
-    arguments(call, List.of(params));
-    return result;
+  private static Type listType(Type element) {
+    return element.equals(UNKNOWN) ? UNKNOWN : new Type("List", List.of(element));
+  }
+
+  private static Type optionType(Type element) {
+    return element.equals(UNKNOWN) ? UNKNOWN : new Type("Option", List.of(element));
+  }
+
+  private static boolean isEmptyList(Expression expr) {
+    while (expr instanceof Paren paren) {
+      expr = paren.expression();
+    }
+    return expr instanceof ListLiteral list && list.elements().isEmpty();
+  }
+
+  private Type listElement(Expression expr, Type expectedList) {
+    Type actual = check(expr, expectedList);
+    if (actual.equals(UNKNOWN)) {
+      return UNKNOWN;
+    }
+    if (actual.name().equals("List")) {
+      return actual.arguments().getFirst();
+    }
+    if (expectedList.equals(UNKNOWN)) {
+      problems.report(
+          E202_TYPE_MISMATCH,
+          expr.span(),
+          "Expected List[T], found " + actual,
+          "List[T]",
+          actual.toString(),
+          List.of());
+    }
+    return UNKNOWN;
+  }
+
+  private Type listCall(
+      Span span, List<Expression> args, Stdlib.Signature.ListGeneric kind, Type expected) {
+    boolean query =
+        kind == Stdlib.Signature.ListGeneric.LEN || kind == Stdlib.Signature.ListGeneric.IS_EMPTY;
+    if (!problems.arity(span, query ? 1 : 2, args.size())) {
+      for (Expression arg : args) {
+        if (!isEmptyList(arg)) {
+          check(arg, UNKNOWN);
+        }
+      }
+      return UNKNOWN;
+    }
+    Expression xs = args.getFirst();
+    if (query) {
+      listElement(xs, UNKNOWN);
+      return kind == Stdlib.Signature.ListGeneric.LEN ? INT : BOOL;
+    }
+
+    Expression other = args.getLast();
+    if (kind == Stdlib.Signature.ListGeneric.GET) {
+      Type hint =
+          expected.name().equals("Option") ? listType(expected.arguments().getFirst()) : UNKNOWN;
+      Type element = listElement(xs, hint);
+      check(other, INT);
+      return hint.equals(UNKNOWN) ? optionType(element) : expected;
+    }
+
+    boolean concat = kind == Stdlib.Signature.ListGeneric.CONCAT;
+    Type hint = expected.name().equals("List") ? expected : UNKNOWN;
+    // With no result type, push([], value) and concat([], ys) can infer T from the right.
+    if (hint.equals(UNKNOWN) && isEmptyList(xs) && !(concat && isEmptyList(other))) {
+      Type element = concat ? listElement(other, UNKNOWN) : check(other, UNKNOWN);
+      Type inferred = listType(element);
+      if (!inferred.equals(UNKNOWN)) {
+        check(xs, inferred);
+      }
+      return inferred;
+    }
+
+    Type element = listElement(xs, hint);
+    if (!concat) {
+      check(other, element);
+    } else if (!element.equals(UNKNOWN) || !isEmptyList(other)) {
+      listElement(other, listType(element));
+    }
+    return hint.equals(UNKNOWN) ? listType(element) : hint;
   }
 
   private Type unknownCall(Expression target, List<Expression> args) {
@@ -406,11 +503,11 @@ final class Checker {
     return UNKNOWN;
   }
 
-  private void effect(Call call, String name) {
+  private void effect(Span span, String name) {
     if (!function.io()) {
       problems.report(
           E301_IMPURE_CALL,
-          call.span(),
+          span,
           "Pure function '" + function.name().value() + "' cannot call io function '" + name + "'",
           "pure fn",
           "io fn",
@@ -421,30 +518,33 @@ final class Checker {
     }
   }
 
-  private void arguments(Call call, List<Type> params) {
-    problems.arity(call.span(), params.size(), call.arguments().size());
-    for (int i = 0; i < call.arguments().size(); i++) {
-      check(call.arguments().get(i), i < params.size() ? params.get(i) : UNKNOWN);
+  private void arguments(Span span, List<Expression> args, List<Type> params) {
+    problems.arity(span, params.size(), args.size());
+    for (int i = 0; i < args.size(); i++) {
+      check(args.get(i), i < params.size() ? params.get(i) : UNKNOWN);
     }
   }
 
-  private Type construct(Expression expr, List<Expression> args, Type expected) {
-    Expression target = expr instanceof Call c ? c.callee() : expr;
+  private Type construct(
+      Expression expr, Expression target, List<Expression> args, Span span, Type expected) {
     String name = Symbols.path(target);
     Type owner = expected;
     if (name.equals("Some") || name.equals("None") || name.equals("Ok") || name.equals("Err")) {
       String required = name.equals("Some") || name.equals("None") ? "Option" : "Result";
       if (expected.equals(UNKNOWN)) {
         if (name.equals("Some") && args.size() == 1) {
-          return new Type("Option", List.of(check(args.getFirst(), UNKNOWN)));
+          Type result = optionType(check(args.getFirst(), UNKNOWN));
+          if (!result.equals(UNKNOWN)) {
+            targets.put(expr, new Checked.Target.Variant(result, name));
+          }
+          return result;
         }
         problems.error(
-            E201_TYPE_ANNOTATION_NEEDED, expr.span(), "Provide an explicit " + required + " type");
+            E201_TYPE_ANNOTATION_NEEDED, span, "Provide an explicit " + required + " type");
         return UNKNOWN;
       }
       if (!expected.name().equals(required)) {
-        problems.error(
-            E202_TYPE_MISMATCH, expr.span(), "Expected " + expected + ", found " + required);
+        problems.error(E202_TYPE_MISMATCH, span, "Expected " + expected + ", found " + required);
         return UNKNOWN;
       }
     } else if (target instanceof Member member
@@ -460,11 +560,8 @@ final class Checker {
     if (!variants.containsKey(name)) {
       return problems.unknown(((Member) target).name(), variants.keySet());
     }
-    if (expr instanceof Call c) {
-      arguments(c, variants.get(name));
-    } else {
-      problems.arity(expr.span(), variants.get(name).size(), 0);
-    }
+    arguments(span, args, variants.get(name));
+    targets.put(expr, new Checked.Target.Variant(owner, name));
     return owner;
   }
 
@@ -488,6 +585,7 @@ final class Checker {
     if (!fields.isEmpty()) {
       problems.error(E203_WRONG_ARITY, literal.span(), "Missing fields " + fields.keySet());
     }
+    targets.put(literal, new Checked.Target.Record(s));
     return new Type(name);
   }
 
