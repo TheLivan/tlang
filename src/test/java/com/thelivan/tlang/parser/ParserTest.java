@@ -2,605 +2,209 @@ package com.thelivan.tlang.parser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 import com.thelivan.tlang.ast.Binary;
+import com.thelivan.tlang.ast.BinaryOp;
+import com.thelivan.tlang.ast.ErrorExpression;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.Literal;
-import com.thelivan.tlang.ast.Operation;
 import com.thelivan.tlang.ast.Paren;
 import com.thelivan.tlang.ast.Unary;
+import com.thelivan.tlang.ast.UnaryOp;
+import com.thelivan.tlang.diag.Diagnostic;
+import com.thelivan.tlang.diag.ErrorCode;
+import com.thelivan.tlang.diag.Span;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
-public class ParserTest {
+class ParserTest {
 
-  @Test
-  void simpleTwoLiterals() {
-    Parser parser = new Parser();
-    parser.of("(7 + 6) * (42 + 56)");
-    Expression expr = parser.program();
-    Binary binary = (Binary) expr;
+  /** Renders the AST as an S-expression: {@code (+ 1 (* 2 3))}, {@code (neg 5)}, {@code (paren 1)}. */
+  private static String sexpr(Expression expression) {
+    return switch (expression) {
+      case Literal literal -> literal.token().value();
+      case Unary unary -> "(" + symbol(unary.operation()) + " " + sexpr(unary.expression()) + ")";
+      case Binary binary ->
+          "(" + symbol(binary.operation()) + " " + sexpr(binary.left()) + " "
+              + sexpr(binary.right()) + ")";
+      case Paren paren -> "(paren " + sexpr(paren.expression()) + ")";
+      case ErrorExpression error -> "<error>";
+    };
+  }
 
-    assertInstanceOf(Binary.class, expr);
-    assertInstanceOf(Paren.class, binary.getLeft());
-    assertInstanceOf(Paren.class, binary.getRight());
-    assertSame(Operation.MUL, binary.getOperation());
+  private static String symbol(UnaryOp operation) {
+    return switch (operation) {
+      case NEGATE -> "neg";
+    };
+  }
 
-    Expression left = ((Paren) binary.getLeft()).getExpression();
-    assertInstanceOf(Binary.class, left);
-    Binary left_b = (Binary) left;
-    assertInstanceOf(Literal.class, left_b.getLeft());
-    assertInstanceOf(Literal.class, left_b.getRight());
+  private static String symbol(BinaryOp operation) {
+    return switch (operation) {
+      case ADD -> "+";
+      case SUBTRACT -> "-";
+      case MULTIPLY -> "*";
+      case DIVIDE -> "/";
+      case REMAINDER -> "%";
+    };
+  }
 
-    Expression right = ((Paren) binary.getRight()).getExpression();
-    assertInstanceOf(Binary.class, right);
-    Binary right_b = (Binary) right;
-    assertInstanceOf(Literal.class, right_b.getLeft());
-    assertInstanceOf(Literal.class, right_b.getRight());
+  private static Expression parseValid(String source) {
+    var result = Parser.parse(source);
+    assertEquals(List.of(), result.diagnostics(), "unexpected diagnostics for: " + source);
+    return result.expression();
+  }
+
+  @ParameterizedTest(name = "{0}  =>  {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          42                                    | 42
+          (42)                                  | (paren 42)
+          (((1)))                               | (paren (paren (paren 1)))
+          (7 + 6) * (42 + 56)                   | (* (paren (+ 7 6)) (paren (+ 42 56)))
+          ((2 + 3) * (4 - 1)) / (5 + 5)         | (/ (paren (* (paren (+ 2 3)) (paren (- 4 1)))) (paren (+ 5 5)))
+          """)
+  void literalsAndParens(String source, String expected) {
+    assertEquals(expected, sexpr(parseValid(source)));
+  }
+
+  @ParameterizedTest(name = "{0}  =>  {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          1 + 2 + 3 + 4                         | (+ (+ (+ 1 2) 3) 4)
+          10 - 3 - 2                            | (- (- 10 3) 2)
+          2 * 3 * 4                             | (* (* 2 3) 4)
+          7 / 6 / 42 / 56                       | (/ (/ (/ 7 6) 42) 56)
+          7 % 6 % 4                             | (% (% 7 6) 4)
+          8 * 4 / 2                             | (/ (* 8 4) 2)
+          8 / 4 * 2 % 3                         | (% (* (/ 8 4) 2) 3)
+          1 - 2 - 3 - 4 - 5 - 6 - 7 - 8 - 9 - 10 | (- (- (- (- (- (- (- (- (- 1 2) 3) 4) 5) 6) 7) 8) 9) 10)
+          """)
+  void leftAssociativity(String source, String expected) {
+    assertEquals(expected, sexpr(parseValid(source)));
+  }
+
+  @ParameterizedTest(name = "{0}  =>  {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          2 + 3 * 4 - 6 / 2                     | (- (+ 2 (* 3 4)) (/ 6 2))
+          2 + 3 * 4 - 6 / 2 + 7                 | (+ (- (+ 2 (* 3 4)) (/ 6 2)) 7)
+          1 + 2 - 3 * 4 / 2 + 5 - 6             | (- (+ (- (+ 1 2) (/ (* 3 4) 2)) 5) 6)
+          1 + 2 % 3                             | (+ 1 (% 2 3))
+          1 % 2 + 3                             | (+ (% 1 2) 3)
+          (1 + 2) % 3                           | (% (paren (+ 1 2)) 3)
+          10 % 3 * 2 - 1 / 5 % 2                | (- (* (% 10 3) 2) (% (/ 1 5) 2))
+          """)
+  void precedence(String source, String expected) {
+    assertEquals(expected, sexpr(parseValid(source)));
+  }
+
+  @ParameterizedTest(name = "{0}  =>  {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          -42                                   | (neg 42)
+          --7                                   | (neg (neg 7))
+          - - - 5                               | (neg (neg (neg 5)))
+          5 + -3                                | (+ 5 (neg 3))
+          3+-2                                  | (+ 3 (neg 2))
+          0 + -0                                | (+ 0 (neg 0))
+          -(7 + 2)                              | (neg (paren (+ 7 2)))
+          -(2+3)                                | (neg (paren (+ 2 3)))
+          --(5+2)                               | (neg (neg (paren (+ 5 2))))
+          (--5)                                 | (paren (neg (neg 5)))
+          - ( 2 + 3 ) * 4                       | (* (neg (paren (+ 2 3))) 4)
+          -(1+2)*3                              | (* (neg (paren (+ 1 2))) 3)
+          -2 * 3 + -4                           | (+ (* (neg 2) 3) (neg 4))
+          10 / -2 + -3 * -4                     | (+ (/ 10 (neg 2)) (* (neg 3) (neg 4)))
+          -2 % 3                                | (% (neg 2) 3)
+          """)
+  void unaryMinus(String source, String expected) {
+    assertEquals(expected, sexpr(parseValid(source)));
   }
 
   @Test
-  void mul() {
-    Parser parser = new Parser();
-    parser.of("7 / 6 / 42 / 56");
-    Expression expr = parser.program();
-
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-
-    assertInstanceOf(Binary.class, binary.getLeft());
-    assertInstanceOf(Literal.class, binary.getRight());
-    assertSame(Operation.DIV, binary.getOperation());
-
-    Binary left = (Binary) binary.getLeft();
-    assertSame(Operation.DIV, left.getOperation());
-    assertInstanceOf(Binary.class, left.getLeft());
-    assertInstanceOf(Literal.class, left.getRight());
-
-    Binary leftLeft = (Binary) left.getLeft();
-    assertSame(Operation.DIV, leftLeft.getOperation());
-    assertInstanceOf(Literal.class, leftLeft.getLeft());
-    assertInstanceOf(Literal.class, leftLeft.getRight());
+  void literalKeepsTokenValue() {
+    var literal = assertInstanceOf(Literal.class, parseValid("42"));
+    assertEquals("42", literal.token().value());
   }
 
   @Test
-  void additionChainLeftAssociative() {
-    Parser parser = new Parser();
-    parser.of("1 + 2 + 3 + 4");
-    Expression expr = parser.program();
+  void spansOfNestedBinaryNodes() {
+    var root = assertInstanceOf(Binary.class, parseValid("1 + 2 * 3"));
+    assertEquals(new Span(1, 1, 1, 10), root.span());
+    assertEquals(new Span(1, 1, 1, 2), root.left().span());
 
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-
-    assertInstanceOf(Binary.class, binary.getLeft());
-    assertInstanceOf(Literal.class, binary.getRight());
-    assertSame(Operation.ADD, binary.getOperation());
-
-    Binary left = (Binary) binary.getLeft();
-    assertSame(Operation.ADD, left.getOperation());
-    assertInstanceOf(Binary.class, left.getLeft());
-    assertInstanceOf(Literal.class, left.getRight());
-
-    Binary leftLeft = (Binary) left.getLeft();
-    assertSame(Operation.ADD, leftLeft.getOperation());
-    assertInstanceOf(Literal.class, leftLeft.getLeft());
-    assertInstanceOf(Literal.class, leftLeft.getRight());
+    var product = assertInstanceOf(Binary.class, root.right());
+    assertEquals(new Span(1, 5, 1, 10), product.span());
+    assertEquals(new Span(1, 5, 1, 6), product.left().span());
+    assertEquals(new Span(1, 9, 1, 10), product.right().span());
   }
 
   @Test
-  void multiplicationChainLeftAssociative() {
-    Parser parser = new Parser();
-    parser.of("2 * 3 * 4");
-    Expression expr = parser.program();
+  void spansOfLeftAssociativeChain() {
+    var root = assertInstanceOf(Binary.class, parseValid("10 - 3 - 2"));
+    assertEquals(new Span(1, 1, 1, 11), root.span());
 
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-
-    assertInstanceOf(Binary.class, binary.getLeft());
-    assertInstanceOf(Literal.class, binary.getRight());
-    assertSame(Operation.MUL, binary.getOperation());
-
-    Binary left = (Binary) binary.getLeft();
-    assertSame(Operation.MUL, left.getOperation());
-    assertInstanceOf(Literal.class, left.getLeft());
-    assertInstanceOf(Literal.class, left.getRight());
+    var inner = assertInstanceOf(Binary.class, root.left());
+    assertEquals(new Span(1, 1, 1, 7), inner.span());
+    assertEquals(new Span(1, 1, 1, 3), inner.left().span());
+    assertEquals(new Span(1, 6, 1, 7), inner.right().span());
+    assertEquals(new Span(1, 10, 1, 11), root.right().span());
   }
 
   @Test
-  void mixedPrecedence() {
-    Parser parser = new Parser();
-    parser.of("2 + 3 * 4 - 6 / 2");
-    Expression expr = parser.program();
+  void spansOfUnaryAndParen() {
+    var unary = assertInstanceOf(Unary.class, parseValid("-(1 % 2)"));
+    assertEquals(new Span(1, 1, 1, 9), unary.span());
 
-    assertInstanceOf(Binary.class, expr);
-    Binary outer = (Binary) expr;
-    assertSame(Operation.SUB, outer.getOperation());
+    var paren = assertInstanceOf(Paren.class, unary.expression());
+    assertEquals(new Span(1, 2, 1, 9), paren.span());
 
-    assertInstanceOf(Binary.class, outer.getLeft());
-    assertInstanceOf(Binary.class, outer.getRight());
-
-    Binary leftAdd = (Binary) outer.getLeft();
-    assertSame(Operation.ADD, leftAdd.getOperation());
-    assertInstanceOf(Literal.class, leftAdd.getLeft());
-    assertInstanceOf(Binary.class, leftAdd.getRight());
-
-    Binary mul = (Binary) leftAdd.getRight();
-    assertSame(Operation.MUL, mul.getOperation());
-    assertInstanceOf(Literal.class, mul.getLeft());
-    assertInstanceOf(Literal.class, mul.getRight());
-
-    Binary div = (Binary) outer.getRight();
-    assertSame(Operation.DIV, div.getOperation());
-    assertInstanceOf(Literal.class, div.getLeft());
-    assertInstanceOf(Literal.class, div.getRight());
+    var remainder = assertInstanceOf(Binary.class, paren.expression());
+    assertEquals(BinaryOp.REMAINDER, remainder.operation());
+    assertEquals(new Span(1, 3, 1, 8), remainder.span());
+    assertEquals(new Span(1, 3, 1, 4), remainder.left().span());
+    assertEquals(new Span(1, 7, 1, 8), remainder.right().span());
   }
 
   @Test
-  void unaryMinusAndPlus() {
-    Parser parser = new Parser();
-    parser.of("-5 + +3 * -2");
-    Expression expr = parser.program();
-
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-    assertSame(Operation.ADD, binary.getOperation());
-
-    assertInstanceOf(Unary.class, binary.getLeft());
-    Unary leftUnary = (Unary) binary.getLeft();
-    assertSame(Operation.U_NEG, leftUnary.getOperation());
-    assertInstanceOf(Literal.class, leftUnary.getExpression());
-
-    assertInstanceOf(Binary.class, binary.getRight());
-    Binary mul = (Binary) binary.getRight();
-    assertSame(Operation.MUL, mul.getOperation());
-
-    assertInstanceOf(Unary.class, mul.getLeft());
-    Unary rightUnary = (Unary) mul.getLeft();
-    assertSame(Operation.U_POS, rightUnary.getOperation());
-    assertInstanceOf(Literal.class, rightUnary.getExpression());
-
-    assertInstanceOf(Unary.class, mul.getRight());
-    Unary rightmostUnary = (Unary) mul.getRight();
-    assertSame(Operation.U_NEG, rightmostUnary.getOperation());
-    assertInstanceOf(Literal.class, rightmostUnary.getExpression());
+  void spansOfNestedUnary() {
+    var outer = assertInstanceOf(Unary.class, parseValid("- -7"));
+    assertEquals(new Span(1, 1, 1, 5), outer.span());
+    assertEquals(new Span(1, 3, 1, 5), outer.expression().span());
   }
 
   @Test
-  void nestedParens() {
-    Parser parser = new Parser();
-    parser.of("((2 + 3) * (4 - 1)) / (5 + 5)");
-    Expression expr = parser.program();
-
-    assertInstanceOf(Binary.class, expr);
-    Binary topDiv = (Binary) expr;
-    assertSame(Operation.DIV, topDiv.getOperation());
-
-    assertInstanceOf(Paren.class, topDiv.getLeft());
-    assertInstanceOf(Paren.class, topDiv.getRight());
-
-    Expression leftInner = ((Paren) topDiv.getLeft()).getExpression();
-    assertInstanceOf(Binary.class, leftInner);
-    Binary leftMul = (Binary) leftInner;
-    assertSame(Operation.MUL, leftMul.getOperation());
-
-    assertInstanceOf(Paren.class, leftMul.getLeft());
-    assertInstanceOf(Paren.class, leftMul.getRight());
-
-    Expression leftAdd = ((Paren) leftMul.getLeft()).getExpression();
-    assertInstanceOf(Binary.class, leftAdd);
-    Binary add = (Binary) leftAdd;
-    assertSame(Operation.ADD, add.getOperation());
-
-    Expression rightSub = ((Paren) leftMul.getRight()).getExpression();
-    assertInstanceOf(Binary.class, rightSub);
-    Binary sub = (Binary) rightSub;
-    assertSame(Operation.SUB, sub.getOperation());
-
-    Expression rightParen = ((Paren) topDiv.getRight()).getExpression();
-    assertInstanceOf(Binary.class, rightParen);
-    Binary rightAdd = (Binary) rightParen;
-    assertSame(Operation.ADD, rightAdd.getOperation());
+  void spansOfNestedParens() {
+    var outer = assertInstanceOf(Paren.class, parseValid("((1))"));
+    assertEquals(new Span(1, 1, 1, 6), outer.span());
+    assertEquals(new Span(1, 2, 1, 5), outer.expression().span());
+    assertEquals(new Span(1, 3, 1, 4), assertInstanceOf(Paren.class, outer.expression()).expression().span());
   }
 
   @Test
-  void singleNumber() {
-    Parser parser = new Parser();
-    parser.of("42");
-    Expression expr = parser.program();
-    assertInstanceOf(Literal.class, expr);
-    assertEquals("42", ((Literal) expr).getToken().value());
+  void spansAcrossLineBreakAfterBinaryOperator() {
+    // SPEC §2: a newline right after a binary operator is ignored.
+    var root = assertInstanceOf(Binary.class, parseValid("1 +\n2 * 3"));
+    assertEquals(new Span(1, 1, 2, 6), root.span());
+    assertEquals(new Span(2, 1, 2, 6), root.right().span());
   }
 
-  @Test
-  void unaryOnly() {
-    Parser parser = new Parser();
-    parser.of("--7");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary outer = (Unary) expr;
-    assertSame(Operation.U_NEG, outer.getOperation());
-    assertInstanceOf(Unary.class, outer.getExpression());
-    Unary inner = (Unary) outer.getExpression();
-    assertSame(Operation.U_NEG, inner.getOperation());
-    assertInstanceOf(Literal.class, inner.getExpression());
-  }
-
-  @Test
-  void unaryMinusBeforeNumber() {
-    Parser parser = new Parser();
-    parser.of("-42");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary unary = (Unary) expr;
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Literal.class, unary.getExpression());
-  }
-
-  @Test
-  void unaryPlusBeforeNumber() {
-    Parser parser = new Parser();
-    parser.of("+100");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary unary = (Unary) expr;
-    assertSame(Operation.U_POS, unary.getOperation());
-    assertInstanceOf(Literal.class, unary.getExpression());
-  }
-
-  @Test
-  void unaryInBinaryExpression() {
-    Parser parser = new Parser();
-    parser.of("5 + -3");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-    assertSame(Operation.ADD, binary.getOperation());
-    assertInstanceOf(Literal.class, binary.getLeft());
-    assertInstanceOf(Unary.class, binary.getRight());
-    Unary unary = (Unary) binary.getRight();
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Literal.class, unary.getExpression());
-  }
-
-  @Test
-  void parensWithUnary() {
-    Parser parser = new Parser();
-    parser.of("-(7 + 2)");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary unary = (Unary) expr;
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Paren.class, unary.getExpression());
-    Paren paren = (Paren) unary.getExpression();
-    assertInstanceOf(Binary.class, paren.getExpression());
-  }
-
-  @Test
-  void complexWithUnaryAndPrecedence() {
-    Parser parser = new Parser();
-    parser.of("-2 * 3 + -4");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary add = (Binary) expr;
-    assertSame(Operation.ADD, add.getOperation());
-
-    assertInstanceOf(Binary.class, add.getLeft());
-    Binary mul = (Binary) add.getLeft();
-    assertSame(Operation.MUL, mul.getOperation());
-
-    assertInstanceOf(Unary.class, mul.getLeft());
-    assertSame(Operation.U_NEG, ((Unary) mul.getLeft()).getOperation());
-    assertInstanceOf(Literal.class, ((Unary) mul.getLeft()).getExpression());
-
-    assertInstanceOf(Literal.class, mul.getRight());
-
-    assertInstanceOf(Unary.class, add.getRight());
-    assertSame(Operation.U_NEG, ((Unary) add.getRight()).getOperation());
-    assertInstanceOf(Literal.class, ((Unary) add.getRight()).getExpression());
-  }
-
-  @Test
-  void subtractionChainLeftAssociative() {
-    Parser parser = new Parser();
-    parser.of("10 - 3 - 2");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-    assertInstanceOf(Binary.class, binary.getLeft());
-    assertInstanceOf(Literal.class, binary.getRight());
-    assertSame(Operation.SUB, binary.getOperation());
-    Binary left = (Binary) binary.getLeft();
-    assertSame(Operation.SUB, left.getOperation());
-    assertInstanceOf(Literal.class, left.getLeft());
-    assertInstanceOf(Literal.class, left.getRight());
-  }
-
-  @Test
-  void divisionAndMultiplicationSamePrecedence() {
-    Parser parser = new Parser();
-    parser.of("8 * 4 / 2");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-    assertInstanceOf(Binary.class, binary.getLeft());
-    assertInstanceOf(Literal.class, binary.getRight());
-    Binary left = (Binary) binary.getLeft();
-    assertSame(Operation.MUL, left.getOperation());
-    assertInstanceOf(Literal.class, left.getLeft());
-    assertInstanceOf(Literal.class, left.getRight());
-    assertSame(Operation.DIV, binary.getOperation());
-  }
-
-  @Test
-  void deeplyNestedParens() {
-    Parser parser = new Parser();
-    parser.of("(((1)))");
-    Expression expr = parser.program();
-    assertInstanceOf(Paren.class, expr);
-    Paren p1 = (Paren) expr;
-    assertInstanceOf(Paren.class, p1.getExpression());
-    Paren p2 = (Paren) p1.getExpression();
-    assertInstanceOf(Paren.class, p2.getExpression());
-    Paren p3 = (Paren) p2.getExpression();
-    assertInstanceOf(Literal.class, p3.getExpression());
-  }
-
-  @Test
-  void multipleUnaryOperators() {
-    Parser parser = new Parser();
-    parser.of("+-+5");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary u1 = (Unary) expr;
-    assertSame(Operation.U_POS, u1.getOperation());
-    assertInstanceOf(Unary.class, u1.getExpression());
-    Unary u2 = (Unary) u1.getExpression();
-    assertSame(Operation.U_NEG, u2.getOperation());
-    assertInstanceOf(Unary.class, u2.getExpression());
-    Unary u3 = (Unary) u2.getExpression();
-    assertSame(Operation.U_POS, u3.getOperation());
-    assertInstanceOf(Literal.class, u3.getExpression());
-  }
-
-  @Test
-  void largeExpression() {
-    Parser parser = new Parser();
-    parser.of("1 + 2 - 3 * 4 / 2 + 5 - 6");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary top = (Binary) expr;
-    assertSame(Operation.SUB, top.getOperation());
-    assertInstanceOf(Binary.class, top.getLeft());
-    assertInstanceOf(Literal.class, top.getRight());
-    Binary addLeft = (Binary) top.getLeft();
-    assertSame(Operation.ADD, addLeft.getOperation());
-    assertInstanceOf(Binary.class, addLeft.getLeft());
-    assertInstanceOf(Binary.class, addLeft.getRight());
-  }
-
-  @Test
-  void expressionWithAllOperators() {
-    Parser parser = new Parser();
-    parser.of("2 + 3 * 4 - 6 / 2 + 7");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary addOuter = (Binary) expr;
-    assertSame(Operation.ADD, addOuter.getOperation());
-    assertInstanceOf(Binary.class, addOuter.getLeft());
-    assertInstanceOf(Literal.class, addOuter.getRight());
-    Binary sub = (Binary) addOuter.getLeft();
-    assertSame(Operation.SUB, sub.getOperation());
-    assertInstanceOf(Binary.class, sub.getLeft());
-    assertInstanceOf(Binary.class, sub.getRight());
-  }
-
-  @Test
-  void unaryWithParensAndPrecedence() {
-    Parser parser = new Parser();
-    parser.of("- ( 2 + 3 ) * 4");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary mul = (Binary) expr;
-    assertSame(Operation.MUL, mul.getOperation());
-    assertInstanceOf(Unary.class, mul.getLeft());
-    Unary unary = (Unary) mul.getLeft();
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Paren.class, unary.getExpression());
-    Paren paren = (Paren) unary.getExpression();
-    assertInstanceOf(Binary.class, paren.getExpression());
-    assertInstanceOf(Literal.class, mul.getRight());
-  }
-
-  @Test
-  void singleParenExpression() {
-    Parser parser = new Parser();
-    parser.of("(42)");
-    Expression expr = parser.program();
-    assertInstanceOf(Paren.class, expr);
-    Paren paren = (Paren) expr;
-    assertInstanceOf(Literal.class, paren.getExpression());
-  }
-
-  @Test
-  void multipleUnaryAndBinaryMixed() {
-    Parser parser = new Parser();
-    parser.of("--5 + +-3");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary add = (Binary) expr;
-    assertSame(Operation.ADD, add.getOperation());
-    assertInstanceOf(Unary.class, add.getLeft());
-    Unary leftU = (Unary) add.getLeft();
-    assertSame(Operation.U_NEG, leftU.getOperation());
-    assertInstanceOf(Unary.class, leftU.getExpression());
-    Unary leftInner = (Unary) leftU.getExpression();
-    assertSame(Operation.U_NEG, leftInner.getOperation());
-    assertInstanceOf(Literal.class, leftInner.getExpression());
-    assertInstanceOf(Unary.class, add.getRight());
-    Unary rightU = (Unary) add.getRight();
-    assertSame(Operation.U_POS, rightU.getOperation());
-    assertInstanceOf(Unary.class, rightU.getExpression());
-    Unary rightInner = (Unary) rightU.getExpression();
-    assertSame(Operation.U_NEG, rightInner.getOperation());
-    assertInstanceOf(Literal.class, rightInner.getExpression());
-  }
-
-  @Test
-  void unaryOnParenResult() {
-    Parser parser = new Parser();
-    parser.of("-(2+3)");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary unary = (Unary) expr;
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Paren.class, unary.getExpression());
-    Paren paren = (Paren) unary.getExpression();
-    assertInstanceOf(Binary.class, paren.getExpression());
-  }
-
-  @Test
-  void consecutiveUnaryBeforeParen() {
-    Parser parser = new Parser();
-    parser.of("--(5+2)");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary outer = (Unary) expr;
-    assertSame(Operation.U_NEG, outer.getOperation());
-    assertInstanceOf(Unary.class, outer.getExpression());
-    Unary inner = (Unary) outer.getExpression();
-    assertSame(Operation.U_NEG, inner.getOperation());
-    assertInstanceOf(Paren.class, inner.getExpression());
-  }
-
-  @Test
-  void unaryAfterBinaryNoWhitespace() {
-    Parser parser = new Parser();
-    parser.of("3+-2");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary binary = (Binary) expr;
-    assertSame(Operation.ADD, binary.getOperation());
-    assertInstanceOf(Literal.class, binary.getLeft());
-    assertInstanceOf(Unary.class, binary.getRight());
-    Unary unary = (Unary) binary.getRight();
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Literal.class, unary.getExpression());
-  }
-
-  @Test
-  void tripleUnaryOnNumber() {
-    Parser parser = new Parser();
-    parser.of("+-+7");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary u1 = (Unary) expr;
-    assertSame(Operation.U_POS, u1.getOperation());
-    assertInstanceOf(Unary.class, u1.getExpression());
-    Unary u2 = (Unary) u1.getExpression();
-    assertSame(Operation.U_NEG, u2.getOperation());
-    assertInstanceOf(Unary.class, u2.getExpression());
-    Unary u3 = (Unary) u2.getExpression();
-    assertSame(Operation.U_POS, u3.getOperation());
-    assertInstanceOf(Literal.class, u3.getExpression());
-  }
-
-  @Test
-  void expressionStartingWithUnaryAndParen() {
-    Parser parser = new Parser();
-    parser.of("-(1+2)*3");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary mul = (Binary) expr;
-    assertSame(Operation.MUL, mul.getOperation());
-    assertInstanceOf(Unary.class, mul.getLeft());
-    Unary unary = (Unary) mul.getLeft();
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Paren.class, unary.getExpression());
-    assertInstanceOf(Literal.class, mul.getRight());
-  }
-
-  @Test
-  void complexUnaryInsideBinaryRightSide() {
-    Parser parser = new Parser();
-    parser.of("10 / -2 + -3 * -4");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary add = (Binary) expr;
-    assertSame(Operation.ADD, add.getOperation());
-
-    assertInstanceOf(Binary.class, add.getLeft());
-    Binary div = (Binary) add.getLeft();
-    assertSame(Operation.DIV, div.getOperation());
-    assertInstanceOf(Literal.class, div.getLeft());
-    assertInstanceOf(Unary.class, div.getRight());
-
-    assertInstanceOf(Binary.class, add.getRight());
-    Binary mul = (Binary) add.getRight();
-    assertSame(Operation.MUL, mul.getOperation());
-    assertInstanceOf(Unary.class, mul.getLeft());
-    assertInstanceOf(Unary.class, mul.getRight());
-  }
-
-  @Test
-  void deeplyNestedLeftAssociativeChain() {
-    Parser parser = new Parser();
-    parser.of("1 - 2 - 3 - 4 - 5 - 6 - 7 - 8 - 9 - 10");
-    Expression expr = parser.program();
-    for (int i = 0; i < 9; i++) {
-      assertInstanceOf(Binary.class, expr);
-      Binary b = (Binary) expr;
-      assertSame(Operation.SUB, b.getOperation());
-      assertInstanceOf(Literal.class, b.getRight());
-      expr = b.getLeft();
-    }
-    assertInstanceOf(Literal.class, expr);
-  }
-
-  @Test
-  void zeroAndNegativeNumbers() {
-    Parser parser = new Parser();
-    parser.of("0 + -0");
-    Expression expr = parser.program();
-    assertInstanceOf(Binary.class, expr);
-    Binary add = (Binary) expr;
-    assertSame(Operation.ADD, add.getOperation());
-    assertInstanceOf(Literal.class, add.getLeft());
-    assertInstanceOf(Unary.class, add.getRight());
-    Unary unary = (Unary) add.getRight();
-    assertSame(Operation.U_NEG, unary.getOperation());
-    assertInstanceOf(Literal.class, unary.getExpression());
-  }
-
-  @Test
-  void multipleUnaryBeforeNumberWithSpaces() {
-    Parser parser = new Parser();
-    parser.of("- - - 5");
-    Expression expr = parser.program();
-    assertInstanceOf(Unary.class, expr);
-    Unary u1 = (Unary) expr;
-    assertSame(Operation.U_NEG, u1.getOperation());
-    assertInstanceOf(Unary.class, u1.getExpression());
-    Unary u2 = (Unary) u1.getExpression();
-    assertSame(Operation.U_NEG, u2.getOperation());
-    assertInstanceOf(Unary.class, u2.getExpression());
-    Unary u3 = (Unary) u2.getExpression();
-    assertSame(Operation.U_NEG, u3.getOperation());
-    assertInstanceOf(Literal.class, u3.getExpression());
-  }
-
-  @Test
-  void parenWithMultipleUnaryInside() {
-    Parser parser = new Parser();
-    parser.of("(-+5)");
-    Expression expr = parser.program();
-    assertInstanceOf(Paren.class, expr);
-    Paren paren = (Paren) expr;
-    assertInstanceOf(Unary.class, paren.getExpression());
-    Unary u1 = (Unary) paren.getExpression();
-    assertSame(Operation.U_NEG, u1.getOperation());
-    assertInstanceOf(Unary.class, u1.getExpression());
-    Unary u2 = (Unary) u1.getExpression();
-    assertSame(Operation.U_POS, u2.getOperation());
-    assertInstanceOf(Literal.class, u2.getExpression());
+  @ParameterizedTest
+  @CsvSource({"+5,1", "+100,1", "5 + +3,5", "-+5,2", "(+1),2", "-5 + +3,6", "(-+5),3"})
+  void unaryPlusDiagnosticPointsAtPlusToken(String source, int column) {
+    List<Diagnostic> errors = Parser.parse(source).diagnostics();
+    assertEquals(1, errors.size(), () -> errors.toString());
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, errors.getFirst().code());
+    assertEquals(new Span(1, column, 1, column + 1), errors.getFirst().span());
   }
 }

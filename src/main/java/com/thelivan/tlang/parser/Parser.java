@@ -1,105 +1,165 @@
 package com.thelivan.tlang.parser;
 
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.ASTERISK;
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.MINUS;
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.NUMBER;
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.PAREN_CLOSE;
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.PAREN_OPEN;
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.PLUS;
-import static com.thelivan.tlang.parser.lexer.token.TokenKind.SLASH;
-
 import com.thelivan.tlang.ast.Binary;
+import com.thelivan.tlang.ast.BinaryOp;
+import com.thelivan.tlang.ast.ErrorExpression;
 import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.Literal;
-import com.thelivan.tlang.ast.Operation;
 import com.thelivan.tlang.ast.Paren;
 import com.thelivan.tlang.ast.Unary;
-import com.thelivan.tlang.parser.lexer.Lexer;
+import com.thelivan.tlang.ast.UnaryOp;
+import com.thelivan.tlang.diag.Diagnostic;
+import com.thelivan.tlang.diag.DiagnosticBag;
+import com.thelivan.tlang.diag.ErrorCode;
+import com.thelivan.tlang.diag.Severity;
+import com.thelivan.tlang.diag.Span;
+import com.thelivan.tlang.lexer.Lexer;
+import com.thelivan.tlang.lexer.Token;
+import com.thelivan.tlang.lexer.TokenKind;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 
-public class Parser {
-  private Lexer lexer;
-
-  public void of(String input) {
-    this.lexer = new Lexer();
-    this.lexer.of(input);
+/** Parses one arithmetic expression, including the end of input. */
+public final class Parser {
+  public record Result(Expression expression, List<Diagnostic> diagnostics) {
+    public Result {
+      Objects.requireNonNull(expression);
+      diagnostics = List.copyOf(diagnostics);
+    }
   }
 
-  Expression program() {
-    return expression();
+  // Keep unfinished expressions on the heap, including nested groups and unary chains.
+  private sealed interface Pending {
+    record Group(Span open) implements Pending {}
+    record Negation(Span minus) implements Pending {}
+    record Infix(Expression left, BinaryOp op) implements Pending {}
   }
 
-  Expression expression() {
-    return addExpression();
+  private final ArrayDeque<Pending> pending = new ArrayDeque<>();
+  private final String file;
+  private final DiagnosticBag diagnostics = new DiagnosticBag();
+  private final Lexer lexer;
+  private Token current;
+  private int parenDepth;
+
+  private Parser(String file, String source) {
+    this.file = file;
+    lexer = new Lexer(file, source, diagnostics);
+    current = lexer.next();
   }
 
-  Expression addExpression() {
-    Expression left = mulExpression();
-    while (true) {
-      var next = lexer.peek();
-      var kind = next.tokenKind();
-      if (kind != PLUS && kind != MINUS) {
-        break;
+  public static Result parse(String source) {
+    return parse("<input>", source);
+  }
+
+  public static Result parse(String file, String source) {
+    return new Parser(file, source).parseInput();
+  }
+
+  private Result parseInput() {
+    Expression expression = parseExpression();
+    if (current.kind() != TokenKind.EOF) {
+      if (current.kind() != TokenKind.ERROR && !(expression instanceof ErrorExpression)) {
+        expected("EOF");
       }
-
-      lexer.next();
-      left = new Binary(left, mulExpression(), Operation.fromToken(kind));
-    }
-    return left;
-  }
-
-  Expression mulExpression() {
-    Expression left = unary();
-    while (true) {
-      var next = lexer.peek();
-      var kind = next.tokenKind();
-      if (kind != ASTERISK && kind != SLASH) {
-        break;
+      // Finish lexing even after a syntax error so later lexical errors are retained.
+      while (current.kind() != TokenKind.EOF) {
+        advance();
       }
-
-      lexer.next();
-      left = new Binary(left, unary(), Operation.fromToken(kind));
     }
-    return left;
+    return new Result(expression, diagnostics.diagnostics());
   }
 
-  Expression unary() {
-    var next = lexer.peek();
-    var kind = next.tokenKind();
-    if (kind != PLUS && kind != MINUS) {
-      return primary();
-    }
+  private Expression parseExpression() {
+    Expression left = operand();
+    while (true) {
+      // A newline before an operator ends the expression outside parentheses.
+      boolean lineBreak = parenDepth == 0 && current.span().startLine() > left.span().endLine();
+      Optional<BinaryOp> next = lineBreak ? Optional.empty() : binaryOp(current.kind());
 
-    lexer.next();
-    return new Unary(Operation.fromTokenUnary(next.tokenKind()), primary());
+      if (pending.peek() instanceof Pending.Negation(var minus)) {
+        pending.pop();
+        left = new Unary(UnaryOp.NEGATE, left, minus.through(left.span()));
+      } else if (pending.peek() instanceof Pending.Infix(var first, var op)
+          && (next.isEmpty() || precedence(op) >= precedence(next.get()))) {
+        pending.pop();
+        left = new Binary(first, op, left, first.span().through(left.span()));
+      } else if (next.isPresent()) {
+        pending.push(new Pending.Infix(left, next.get()));
+        advance();
+        left = operand();
+      } else if (pending.peek() instanceof Pending.Group(var open)) {
+        pending.pop();
+        parenDepth--;
+        if (current.kind() != TokenKind.RIGHT_PAREN) {
+          if (current.kind() != TokenKind.ERROR) {
+            expected(")");
+          }
+          return new ErrorExpression(open.through(left.span()));
+        }
+        left = new Paren(left, open.through(advance().span()));
+      } else {
+        return left;
+      }
+    }
   }
 
-  Expression primary() {
-    var next = lexer.peek();
-    var kind = next.tokenKind();
-
-    if (kind == PAREN_OPEN) {
-      return paren();
-    } else if (kind == NUMBER) {
-      return literal();
-    } else {
-      System.out.println("error in primary-expr " + next.value());
+  private Expression operand() {
+    while (true) {
+      switch (current.kind()) {
+        case INT, FLOAT -> { return new Literal(advance()); }
+        case MINUS -> pending.push(new Pending.Negation(advance().span()));
+        case LEFT_PAREN -> {
+          pending.push(new Pending.Group(advance().span()));
+          parenDepth++;
+        }
+        case PLUS -> {
+          expected("expression");
+          advance();
+        }
+        case ERROR -> { return new ErrorExpression(advance().span()); }
+        default -> {
+          expected("expression");
+          Span span = current.span();
+          boolean closesGroup = parenDepth > 0 && current.kind() == TokenKind.RIGHT_PAREN;
+          if (!closesGroup && current.kind() != TokenKind.EOF) {
+            advance();
+          }
+          return new ErrorExpression(span);
+        }
+      }
     }
-    return null;
   }
 
-  Expression paren() {
-    lexer.next();
-    Expression exp = expression();
-    var closeParen = lexer.next();
-    if (closeParen.tokenKind() != PAREN_CLOSE) {
-      System.out.println("error in paren-expr: " + closeParen.value());
-    } else {
-      return new Paren(exp);
-    }
-    return null;
+  private static int precedence(BinaryOp op) {
+    return switch (op) {
+      case ADD, SUBTRACT -> 1;
+      case MULTIPLY, DIVIDE, REMAINDER -> 2;
+    };
   }
 
-  Literal literal() {
-    return new Literal(lexer.next());
+  private static Optional<BinaryOp> binaryOp(TokenKind kind) {
+    return switch (kind) {
+      case PLUS -> Optional.of(BinaryOp.ADD);
+      case MINUS -> Optional.of(BinaryOp.SUBTRACT);
+      case STAR -> Optional.of(BinaryOp.MULTIPLY);
+      case SLASH -> Optional.of(BinaryOp.DIVIDE);
+      case PERCENT -> Optional.of(BinaryOp.REMAINDER);
+      default -> Optional.empty();
+    };
+  }
+
+  private Token advance() {
+    Token previous = current;
+    current = lexer.next();
+    return previous;
+  }
+
+  private void expected(String expected) {
+    String found = current.kind() == TokenKind.EOF ? "EOF" : current.value();
+    diagnostics.add(new Diagnostic(ErrorCode.E004_SYNTAX_ERROR, Severity.ERROR, file, current.span(),
+        "Expected " + expected + ", found " + found, expected, found, List.of(), List.of()));
   }
 }

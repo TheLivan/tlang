@@ -1,14 +1,6 @@
 package com.thelivan.tlang.ast;
 
-import lombok.Getter;
-import lombok.RequiredArgsConstructor;
+import com.thelivan.tlang.diag.Span;
 
-@RequiredArgsConstructor
-public class Binary extends Expression {
-  @Getter
-  private final Expression left;
-  @Getter
-  private final Expression right;
-  @Getter
-  private final Operation operation;
-}
+public record Binary(Expression left, BinaryOp operation, Expression right, Span span)
+    implements Expression {}

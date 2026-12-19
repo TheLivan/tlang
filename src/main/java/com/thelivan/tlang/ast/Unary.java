@@ -1,12 +1,5 @@
 package com.thelivan.tlang.ast;
 
-import lombok.Getter;
-import lombok.RequiredArgsConstructor;
+import com.thelivan.tlang.diag.Span;
 
-@RequiredArgsConstructor
-public class Unary extends Expression {
-  @Getter
-  private final Operation operation;
-  @Getter
-  private final Expression expression;
-}
+public record Unary(UnaryOp operation, Expression expression, Span span) implements Expression {}

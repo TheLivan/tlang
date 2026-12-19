@@ -1,13 +1,5 @@
 package com.thelivan.tlang.ast;
 
-import lombok.Getter;
+import com.thelivan.tlang.diag.Span;
 
-public class Paren extends Expression {
-
-  @Getter
-  private final Expression expression;
-
-  public Paren(Expression expression) {
-    this.expression = expression;
-  }
-}
+public record Paren(Expression expression, Span span) implements Expression {}
