@@ -1,5 +1,6 @@
 package com.thelivan.tlang.cli;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,6 +25,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class CliTest {
+  @TempDir static Path logs;
+
   private static final String VALID_SOURCE = "module demo\npub fn answer() -> Int { 42 }\n";
   private static final String INVALID_LEXER_SOURCE =
       "module demo\npub fn answer() -> Int { 42; }\n";
@@ -31,6 +34,10 @@ class CliTest {
   private record RunResult(int exitCode, String stdout, String stderr) {}
 
   private static RunResult invoke(String... args) {
+    String executable = System.getProperty("tlang.executable");
+    if (executable != null) {
+      return assertDoesNotThrow(() -> invokeNative(executable, args));
+    }
     var outBytes = new ByteArrayOutputStream();
     var errBytes = new ByteArrayOutputStream();
     try (var out = new PrintStream(outBytes, true, StandardCharsets.UTF_8);
@@ -41,6 +48,27 @@ class CliTest {
           outBytes.toString(StandardCharsets.UTF_8),
           errBytes.toString(StandardCharsets.UTF_8));
     }
+  }
+
+  private static RunResult invokeNative(String executable, String... args)
+      throws IOException, InterruptedException {
+    var command = new ProcessBuilder(executable);
+    command.command().addAll(List.of(args));
+    if (args.length > 0 && args[0].equals("run")) {
+      command.environment().put("JAVA_HOME", System.getProperty("java.home"));
+    } else {
+      command.environment().remove("JAVA_HOME");
+      // Only build gets javac on PATH. Checks and help must work without any JDK.
+      Path path =
+          args.length > 0 && args[0].equals("build")
+              ? Path.of(System.getProperty("java.home"), "bin")
+              : logs;
+      command.environment().put("PATH", path.toString());
+    }
+    Path stdout = Files.createTempFile(logs, "out", ".txt");
+    Path stderr = Files.createTempFile(logs, "err", ".txt");
+    var process = command.redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+    return new RunResult(process.waitFor(), Files.readString(stdout), Files.readString(stderr));
   }
 
   @Test

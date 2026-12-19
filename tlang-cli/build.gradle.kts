@@ -1,10 +1,40 @@
 plugins {
     application
+    id("org.graalvm.buildtools.native") version "1.1.21"
 }
 
 application {
     applicationName = "tlang"
     mainClass = "com.thelivan.tlang.cli.Main"
+}
+
+val nativeResources by tasks.registering(Sync::class) {
+    from(configurations.runtimeClasspath) {
+        include("tlang-runtime-*.jar")
+        rename { "tlang-runtime.jar" }
+    }
+    into(layout.buildDirectory.dir("nativeResources"))
+}
+
+graalvmNative {
+    toolchainDetection.set(false)
+    metadataRepository { enabled.set(false) }
+    binaries.named("main") {
+        imageName.set("tlang")
+        classpath.from(nativeResources)
+        buildArgs.add("--initialize-at-build-time=com.thelivan.tlang.Tlang")
+    }
+}
+
+tasks.register<Test>("nativeCliTest") {
+    group = "verification"
+    description = "Run the CLI tests against the native executable."
+    val executable = tasks.nativeCompile.flatMap { it.outputFile }
+    inputs.file(executable)
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    filter.includeTestsMatching("com.thelivan.tlang.cli.CliTest")
+    systemProperty("tlang.executable", executable.get().asFile.absolutePath)
 }
 
 dependencies {

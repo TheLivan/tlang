@@ -21,6 +21,10 @@ import tlang.runtime.Unit;
 
 /** Entry points for checking and compiling a single source module. */
 public final class Tlang {
+  private static final boolean NATIVE =
+      System.getProperty("org.graalvm.nativeimage.imagecode") != null;
+  private static Path extractedRuntime;
+
   private Tlang() {}
 
   public static List<Diagnostic> check(String file, String source) {
@@ -83,6 +87,10 @@ public final class Tlang {
             runtimePath().toString(),
             "-d",
             output.toAbsolutePath().toString());
+    if (NATIVE) {
+      compileWithJdk(java, options);
+      return;
+    }
     var compiler = ToolProvider.getSystemJavaCompiler();
     if (compiler == null) {
       throw new IOException("Building tlang requires a JDK with javac");
@@ -98,11 +106,58 @@ public final class Tlang {
     }
   }
 
-  public static Path runtimePath() throws IOException {
+  // Native Image has no system Java compiler. Only the Java backend needs a local JDK.
+  private static void compileWithJdk(Path java, List<String> options) throws IOException {
+    var builder = new ProcessBuilder(jdkTool("javac"));
+    builder.command().addAll(options);
+    builder.command().add(java.toAbsolutePath().toString());
+    Process process;
+    try {
+      process = builder.inheritIO().start();
+    } catch (IOException e) {
+      throw new IOException("Building tlang requires JDK 21+ with javac in JAVA_HOME or PATH", e);
+    }
+    try {
+      if (process.waitFor() != 0) {
+        throw new IOException("javac rejected generated source " + java);
+      }
+    } catch (InterruptedException e) {
+      process.destroy();
+      Thread.currentThread().interrupt();
+      throw new IOException("Compilation interrupted", e);
+    }
+  }
+
+  public static String jdkTool(String name) {
+    String home = NATIVE ? System.getenv("JAVA_HOME") : System.getProperty("java.home");
+    return home == null || home.isBlank() ? name : Path.of(home, "bin", name).toString();
+  }
+
+  public static synchronized Path runtimePath() throws IOException {
+    if (NATIVE) {
+      if (extractedRuntime == null) {
+        extractedRuntime = extractRuntime();
+      }
+      return extractedRuntime;
+    }
     try {
       return Path.of(Unit.class.getProtectionDomain().getCodeSource().getLocation().toURI());
     } catch (URISyntaxException e) {
       throw new IOException("Cannot locate tlang-runtime", e);
+    }
+  }
+
+  private static Path extractRuntime() throws IOException {
+    try (var jar = Tlang.class.getResourceAsStream("/tlang-runtime.jar")) {
+      if (jar == null) {
+        throw new IOException("Native image is missing tlang-runtime.jar");
+      }
+      Path path = Files.createTempFile("tlang-runtime-", ".jar");
+      path.toFile().deleteOnExit();
+      try (var out = Files.newOutputStream(path)) {
+        jar.transferTo(out);
+      }
+      return path;
     }
   }
 }

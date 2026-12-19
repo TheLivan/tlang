@@ -16,7 +16,7 @@ final class Runner {
       throws IOException {
     var builder =
         new ProcessBuilder(
-            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            Tlang.jdkTool("java"),
             "-cp",
             output + File.pathSeparator + Tlang.runtimePath(),
             mainClass);

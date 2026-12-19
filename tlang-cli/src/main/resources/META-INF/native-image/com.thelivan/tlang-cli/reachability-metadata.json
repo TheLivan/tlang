@@ -1,0 +1,14 @@
+{
+  "reflection": [
+    { "type": "com.thelivan.tlang.cli.Main", "allDeclaredFields": true, "allDeclaredMethods": true },
+    { "type": "com.thelivan.tlang.cli.JsonRenderer$Report", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.diag.Diagnostic", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.diag.ErrorCode", "allDeclaredFields": true },
+    { "type": "com.thelivan.tlang.diag.Span", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.diag.SuggestedFix", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.diag.TextEdit", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true }
+  ],
+  "resources": [
+    { "glob": "tlang-runtime.jar" }
+  ]
+}
