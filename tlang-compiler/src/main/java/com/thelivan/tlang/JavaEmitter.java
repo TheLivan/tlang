@@ -308,6 +308,9 @@ final class JavaEmitter {
           line(c.span(), "java.lang.System.out.println(" + args + ");");
           yield "tlang.runtime.Unit.INSTANCE";
         }
+        if (name.startsWith("str.")) {
+          yield store(c, "tlang.std.StdStr." + name.substring("str.".length()) + "(" + args + ")");
+        }
         if (symbols.declarations.get(name) instanceof Function) {
           yield store(c, identifier(name) + "(" + args + ")");
         }

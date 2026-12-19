@@ -68,9 +68,15 @@ tlang build "$source_file" -o build/billing
 
 ## Current scope
 
-The compiler supports one module per invocation, records, enums with positional payloads, typed functions, local `let` bindings, arithmetic, `if`, flat exhaustive `match`, immutable `List` literals, `Option`, `Result` and propagation with `?`. A pure `fn` cannot call an `io fn`. The available standard library call is `io.println` from `std.io`.
+The compiler supports one module per invocation, records, enums with positional payloads, typed functions, local `let` bindings, arithmetic, `if`, flat exhaustive `match`, immutable `List` literals, `Option`, `Result` and propagation with `?`. A pure `fn` cannot call an `io fn`.
 
-Use interpolation to print other types. For example, `let n = 1` followed by `io.println("n = ${n}")` prints `n = 1`. The `+` operator only joins two strings.
+Import `std.io` to print strings with `io.println`. Use interpolation to print other types. For example, `let n = 1` followed by `io.println("n = ${n}")` prints `n = 1`. String concatenation with `+` requires two strings.
+
+Import `std.str` for pure string functions.
+
+- `str.len` counts Unicode code points. `str.split` uses a literal separator and preserves empty fields. An empty separator splits by code point. Use `str.join` to combine a list of strings.
+- `str.trim`, `str.isEmpty`, `str.startsWith`, `str.endsWith` and `str.contains` work on strings directly.
+- `str.parseInt` and `str.parseFloat` return a `Result` with a string error on invalid input. Both accept signed decimal numbers without surrounding whitespace. Floats can include an exponent and must be finite. Use `str.fromInt` and `str.fromFloat` for the reverse conversion.
 
 The [language guide](docs/TLANG_AGENTS_GUIDE.md) describes the proposed v0.1 language. Multi-module builds, user-defined generics, contracts and calls into arbitrary Java code are outside the current subset. The expression parser also recognizes pipelines, map literals and `with` updates. These cannot be compiled yet.
 

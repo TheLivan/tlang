@@ -72,8 +72,8 @@ final class Checker {
   private final Map<String, Type> locals = new LinkedHashMap<>();
   private final Map<String, Token> unused = new LinkedHashMap<>();
   private Function function;
-  private boolean ioImported;
-  private boolean ioUsed;
+  private final Map<String, Token> imports = new LinkedHashMap<>();
+  private final Set<String> usedImports = new HashSet<>();
   private int depth;
 
   Checker(Symbols symbols, Problems problems, boolean build) {
@@ -84,12 +84,10 @@ final class Checker {
 
   Map<Expression, Type> check(SourceModule module) {
     for (Token token : module.imports()) {
-      if (!token.value().equals("std.io")) {
+      if (!token.value().equals("std.io") && !token.value().equals("std.str")) {
         problems.error(E102_UNKNOWN_MODULE, token.span(), "Unknown module '" + token.value() + "'");
-      } else if (ioImported) {
+      } else if (imports.putIfAbsent(token.value(), token) != null) {
         problems.error(E104_DUPLICATE_DECLARATION, token.span(), "Duplicate import");
-      } else {
-        ioImported = true;
       }
     }
     for (Declaration decl : module.declarations()) {
@@ -104,11 +102,9 @@ final class Checker {
         unused.values().forEach(this::unusedBinding);
       }
     }
-    if (ioImported && !ioUsed) {
-      for (Token token : module.imports()) {
-        if (token.value().equals("std.io")) {
-          problems.error(E108_UNUSED_IMPORT, token.span(), "Unused import 'std.io'");
-        }
+    for (Token token : imports.values()) {
+      if (!usedImports.contains(token.value())) {
+        problems.error(E108_UNUSED_IMPORT, token.span(), "Unused import '" + token.value() + "'");
       }
     }
     return types;
@@ -368,13 +364,46 @@ final class Checker {
                   List.of()));
       return expected;
     }
-    if (ioImported && name.equals("io.println")) {
-      ioUsed = true;
-      effect(call, name);
-      arguments(call, List.of(STR));
-      return UNIT;
+    if (call.callee() instanceof Member member && member.target() instanceof Name n) {
+      String module = "std." + n.identifier().value();
+      if (imports.containsKey(module)) {
+        usedImports.add(module);
+        return standardCall(call, name);
+      }
     }
     return construct(call, call.arguments(), expected);
+  }
+
+  private Type standardCall(Call call, String name) {
+    return switch (name) {
+      case "io.println" -> {
+        effect(call, name);
+        yield signature(call, UNIT, STR);
+      }
+      case "str.len" -> signature(call, INT, STR);
+      case "str.isEmpty" -> signature(call, BOOL, STR);
+      case "str.trim" -> signature(call, STR, STR);
+      case "str.split" -> signature(call, new Type("List", List.of(STR)), STR, STR);
+      case "str.join" -> signature(call, STR, new Type("List", List.of(STR)), STR);
+      case "str.startsWith", "str.endsWith", "str.contains" -> signature(call, BOOL, STR, STR);
+      case "str.parseInt" -> signature(call, new Type("Result", List.of(INT, STR)), STR);
+      case "str.parseFloat" -> signature(call, new Type("Result", List.of(FLOAT, STR)), STR);
+      case "str.fromInt" -> signature(call, STR, INT);
+      case "str.fromFloat" -> signature(call, STR, FLOAT);
+      default -> unknownCall(call.callee(), call.arguments());
+    };
+  }
+
+  private Type signature(Call call, Type result, Type... params) {
+    arguments(call, List.of(params));
+    return result;
+  }
+
+  private Type unknownCall(Expression target, List<Expression> args) {
+    problems.error(
+        E101_UNKNOWN_SYMBOL, target.span(), "Unknown callable '" + Symbols.path(target) + "'");
+    args.forEach(arg -> check(arg, UNKNOWN));
+    return UNKNOWN;
   }
 
   private void effect(Call call, String name) {
@@ -393,10 +422,9 @@ final class Checker {
   }
 
   private void arguments(Call call, List<Type> params) {
-    if (problems.arity(call.span(), params.size(), call.arguments().size())) {
-      for (int i = 0; i < params.size(); i++) {
-        check(call.arguments().get(i), params.get(i));
-      }
+    problems.arity(call.span(), params.size(), call.arguments().size());
+    for (int i = 0; i < call.arguments().size(); i++) {
+      check(call.arguments().get(i), i < params.size() ? params.get(i) : UNKNOWN);
     }
   }
 
@@ -426,8 +454,7 @@ final class Checker {
     } else if (target instanceof Name n) {
       return problems.unknown(n.identifier(), symbols.declarations.keySet());
     } else {
-      problems.error(E101_UNKNOWN_SYMBOL, target.span(), "Unknown callable '" + name + "'");
-      return UNKNOWN;
+      return unknownCall(target, args);
     }
     var variants = symbols.variants(owner);
     if (!variants.containsKey(name)) {

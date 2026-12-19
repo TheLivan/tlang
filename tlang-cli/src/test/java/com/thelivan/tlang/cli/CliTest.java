@@ -252,6 +252,36 @@ class CliTest {
   }
 
   @Test
+  void runsStringFunctionsAndPropagatesParseErrors(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("strings.tl");
+    Files.writeString(
+        file,
+        """
+        module strings
+        import std.str
+        import std.io
+        fn describe(s: Str) -> Result[Str, Str] {
+          let n = str.parseInt(s)?
+          Ok("value=${n + 1}")
+        }
+        io fn main() {
+          let s = str.trim(" a.b. ")
+          io.println(str.join(str.split(s, "."), "|"))
+          io.println(str.join([str.fromInt(1), str.fromFloat(2.5)], ","))
+          io.println("${str.len(s)} ${str.isEmpty(str.join([], ","))}")
+          io.println("${str.startsWith(s, "a")} ${str.endsWith(s, ".")} ${str.contains(s, "x")}")
+          io.println("${describe("41")} ${describe("bad")} ${str.parseFloat("0.5")}")
+        }
+        """);
+    RunResult result = invoke("run", file.toString());
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals(
+        List.of(
+            "a|b|", "1,2.5", "4 true", "true true false", "Ok(value=42) Err(Invalid Int) Ok(0.5)"),
+        result.stdout().lines().toList());
+  }
+
+  @Test
   void interpolatesExpressionsOnceInOrder(@TempDir Path dir) throws IOException {
     Path file = dir.resolve("hello.tl");
     Files.writeString(

@@ -76,6 +76,40 @@ class CheckerTest {
   }
 
   @Test
+  void checksStringImportsIndependentlyOfIo() {
+    error(
+        "import std.str\nimport std.io\nio fn main() { io.println(\"ok\") }",
+        E108_UNUSED_IMPORT,
+        new Span(2, 8, 2, 15));
+    error(
+        "import std.str\nimport std.str\nfn f() -> Str { str.fromInt(1) }",
+        E104_DUPLICATE_DECLARATION,
+        new Span(3, 8, 3, 15));
+    error("fn f(n: Int) -> Str { str.fromInt(n) }", E101_UNKNOWN_SYMBOL, new Span(2, 23, 2, 34));
+    error(
+        "import std.str\nfn f(n: Int) -> Str { str.unknown(n) }",
+        E101_UNKNOWN_SYMBOL,
+        new Span(3, 23, 3, 34));
+  }
+
+  @Test
+  void checksStringSignaturesWithoutCoercion() {
+    error(
+        "import std.str\nfn f() -> Str { str.fromInt(true) }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 29, 3, 33));
+    error(
+        "import std.str\nfn f() -> Str { str.join([\"a\", 1], \",\") }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 32, 3, 33));
+    error("import std.str\nfn f() -> Int { str.len() }", E203_WRONG_ARITY, new Span(3, 17, 3, 26));
+    error(
+        "import std.io\nio fn main() { io.println(1) }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 27, 3, 28));
+  }
+
+  @Test
   void unknownImport() {
     error("import std.math", E102_UNKNOWN_MODULE, new Span(2, 8, 2, 16));
   }
