@@ -24,6 +24,7 @@ public sealed interface Expression
         ForLoop,
         WhileLoop,
         Return,
+        Assertion,
         Match,
         Conditional {
 

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.thelivan.tlang.ast.Assertion;
 import com.thelivan.tlang.ast.Assign;
 import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.Binding;
@@ -14,16 +15,19 @@ import com.thelivan.tlang.ast.Conditional;
 import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.ImportDecl;
+import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Name;
 import com.thelivan.tlang.ast.RecordLiteral;
 import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
+import com.thelivan.tlang.ast.TestDecl;
 import com.thelivan.tlang.ast.WhileLoop;
 import com.thelivan.tlang.diag.DiagnosticBag;
 import com.thelivan.tlang.diag.ErrorCode;
 import com.thelivan.tlang.diag.Span;
+import com.thelivan.tlang.lexer.Token;
 import com.thelivan.tlang.lexer.TokenKind;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -51,6 +55,7 @@ class ModuleParserTest {
     assertEquals(new Span(2, 8, 2, 14), module.imports().getFirst().span());
     assertEquals(new Span(1, 8, 1, 16), module.nameSpan());
     assertTrue(module.declarations().isEmpty());
+    assertTrue(module.tests().isEmpty());
   }
 
   @Test
@@ -397,13 +402,85 @@ class ModuleParserTest {
   @Test
   void copiesCollectionsDefensively() {
     var imports = new java.util.ArrayList<ImportDecl>();
-    var module = new SourceModule("m", new Span(1, 1, 1, 1), imports, List.of());
+    var tests = new java.util.ArrayList<TestDecl>();
+    var module = new SourceModule("m", new Span(1, 1, 1, 1), imports, List.of(), tests);
     imports.add(
         new ImportDecl(
-            new com.thelivan.tlang.lexer.Token(TokenKind.IDENT, "std.io", new Span(1, 1, 1, 7)),
+            new Token(TokenKind.IDENT, "std.io", new Span(1, 1, 1, 7)),
             List.of(),
             new Span(1, 1, 1, 7)));
+    tests.add(
+        new TestDecl(
+            false,
+            new Token(TokenKind.STRING, "\"t\"", new Span(1, 6, 1, 9)),
+            new Block(List.of(), new Span(1, 10, 1, 12)),
+            new Span(1, 1, 1, 12)));
     assertTrue(module.imports().isEmpty());
+    assertTrue(module.tests().isEmpty());
+  }
+
+  @Test
+  void parsesPureAndIoTestsInterleavedWithDeclarations() {
+    var module =
+        parse(
+            """
+            module m
+            test "adds" {
+              assert 1 + 2 == 3
+              assert true, "ok"
+            }
+            fn helper() -> Int { 1 }
+            io test "prints" {
+              assert true,
+                "got ${1}"
+            }
+            """);
+    assertEquals(1, module.declarations().size());
+    assertEquals("helper", module.declarations().getFirst().name().value());
+    assertEquals(2, module.tests().size());
+
+    var pure = module.tests().get(0);
+    assertFalse(pure.io());
+    assertEquals(TokenKind.STRING, pure.name().kind());
+    assertEquals("\"adds\"", pure.name().value());
+    assertEquals(new Span(2, 6, 2, 12), pure.name().span());
+    assertEquals(new Span(2, 1, 5, 2), pure.span());
+    assertEquals(2, pure.body().items().size());
+    var first = assertInstanceOf(Assertion.class, pure.body().items().get(0));
+    assertInstanceOf(Binary.class, first.condition());
+    assertTrue(first.message().isEmpty());
+    assertEquals(new Span(3, 3, 3, 20), first.span());
+    var second = assertInstanceOf(Assertion.class, pure.body().items().get(1));
+    assertInstanceOf(Literal.class, second.message().orElseThrow());
+    assertEquals(new Span(4, 3, 4, 20), second.span());
+
+    var io = module.tests().get(1);
+    assertTrue(io.io());
+    assertEquals(TokenKind.STRING, io.name().kind());
+    assertEquals("\"prints\"", io.name().value());
+    assertEquals(new Span(7, 9, 7, 17), io.name().span());
+    assertEquals(new Span(7, 1, 10, 2), io.span());
+    var multiline = only(Assertion.class, io.body().items());
+    assertInstanceOf(InterpolatedString.class, multiline.message().orElseThrow());
+    assertEquals(new Span(8, 3, 9, 15), multiline.span());
+  }
+
+  @Test
+  void parsesAssertionsInNestedBlocks() {
+    var module =
+        parse(
+            """
+        module m
+        fn check(xs: List[Int]) {
+          for x in xs {
+            if x > 0 { assert x != 1, "unexpected value" }
+          }
+        }
+        """);
+    var body = only(Declaration.Function.class, module.declarations()).body();
+    var loop = only(ForLoop.class, body.items());
+    var cond = only(Conditional.class, loop.body().items());
+    assertTrue(only(Assertion.class, cond.thenBranch().items()).message().isPresent());
   }
 
   @Test
@@ -499,9 +576,125 @@ class ModuleParserTest {
             "module m\nfn f() { match x {",
             "module m\nfn f() { if a {",
             "module m\nfn f() { if a { 1 } else",
-            "module m\nfn f() { let x: List[")) {
+            "module m\nfn f() { let x: List[",
+            "module m\ntest",
+            "module m\nio test",
+            "module m\npub test",
+            "module m\npub io test",
+            "module m\ntest \"a\"",
+            "module m\ntest \"a\" {",
+            "module m\nfn f() { assert",
+            "module m\nfn f() { assert true,")) {
       errors(source);
     }
+  }
+
+  @Test
+  void rejectsPubTestsAndRecovers() {
+    var bag = new DiagnosticBag();
+    var module =
+        Parser.parseModule(
+            "bad.tl",
+            """
+            module m
+            pub test "bad" {
+              let x = 1
+              let y = 2
+            }
+            test "good" { assert true }
+            pub io test "bad io" {
+              assert true
+            }
+            io test "good io" { assert true }
+            """,
+            bag);
+    var diagnostics = bag.diagnostics();
+    assertEquals(2, diagnostics.size(), diagnostics::toString);
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, diagnostics.get(0).code());
+    assertEquals(new Span(2, 5, 2, 9), diagnostics.get(0).span());
+    assertEquals("test", diagnostics.get(0).found());
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, diagnostics.get(1).code());
+    assertEquals(new Span(7, 8, 7, 12), diagnostics.get(1).span());
+    assertEquals("fn", diagnostics.get(1).expected());
+    assertEquals("test", diagnostics.get(1).found());
+    assertEquals(2, module.tests().size());
+    assertEquals("\"good\"", module.tests().get(0).name().value());
+    assertFalse(module.tests().get(0).io());
+    assertEquals("\"good io\"", module.tests().get(1).name().value());
+    assertTrue(module.tests().get(1).io());
+  }
+
+  @Test
+  void rejectsInterpolatedTestNamesAndRecovers() {
+    var bag = new DiagnosticBag();
+    var module =
+        Parser.parseModule(
+            "bad.tl",
+            """
+            module m
+            test "hello ${name}" {
+              let a = 1
+              let b = 2
+            }
+            test "good" { assert true }
+            io test "${x}" {
+              assert true
+            }
+            fn ok() { 1 }
+            """,
+            bag);
+    var diagnostics = bag.diagnostics();
+    assertEquals(2, diagnostics.size(), diagnostics::toString);
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, diagnostics.get(0).code());
+    assertEquals(new Span(2, 6, 2, 7), diagnostics.get(0).span());
+    assertEquals("string literal without interpolation", diagnostics.get(0).expected());
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, diagnostics.get(1).code());
+    assertEquals(new Span(7, 9, 7, 10), diagnostics.get(1).span());
+    assertEquals("string literal without interpolation", diagnostics.get(1).expected());
+    assertEquals(1, module.tests().size());
+    assertEquals("\"good\"", module.tests().getFirst().name().value());
+    assertEquals(1, module.declarations().size());
+    assertEquals("ok", module.declarations().getFirst().name().value());
+
+    var unterminated = new DiagnosticBag();
+    Parser.parseModule("bad.tl", "module m\ntest \"a ${x", unterminated);
+    assertFalse(unterminated.diagnostics().isEmpty());
+  }
+
+  @Test
+  void rejectsMalformedTestsAndAssertsAndRecovers() {
+    var bag = new DiagnosticBag();
+    var module =
+        Parser.parseModule(
+            "bad.tl",
+            """
+            module m
+            test foo { assert true }
+            io record R {}
+            test "truncated msg" { assert true, }
+            test "ok" {
+              assert
+              assert true, "a", "b"
+              assert false
+            }
+            """,
+            bag);
+    var diagnostics = bag.diagnostics();
+    assertEquals(5, diagnostics.size(), diagnostics::toString);
+    assertEquals("test name", diagnostics.get(0).expected());
+    assertEquals("fn or test", diagnostics.get(1).expected());
+    assertEquals("expression", diagnostics.get(2).expected());
+    assertEquals("}", diagnostics.get(2).found());
+    assertEquals("expression", diagnostics.get(3).expected());
+    assertEquals("NL", diagnostics.get(3).found());
+    assertEquals("NL", diagnostics.get(4).expected());
+    assertEquals(",", diagnostics.get(4).found());
+    assertEquals(2, module.tests().size());
+    assertInstanceOf(Assertion.class, module.tests().get(1).body().items().getLast());
+
+    var standalone = Parser.parse("assert true");
+    assertFalse(standalone.diagnostics().isEmpty());
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, standalone.diagnostics().getFirst().code());
   }
 
   @Test
