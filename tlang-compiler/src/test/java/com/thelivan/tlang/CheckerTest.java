@@ -1,5 +1,6 @@
 package com.thelivan.tlang;
 
+import static com.thelivan.tlang.diag.ErrorCode.E003_SEMICOLON_FORBIDDEN;
 import static com.thelivan.tlang.diag.ErrorCode.E101_UNKNOWN_SYMBOL;
 import static com.thelivan.tlang.diag.ErrorCode.E102_UNKNOWN_MODULE;
 import static com.thelivan.tlang.diag.ErrorCode.E104_DUPLICATE_DECLARATION;
@@ -16,6 +17,7 @@ import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
 import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.ErrorCode;
@@ -23,7 +25,11 @@ import com.thelivan.tlang.diag.Severity;
 import com.thelivan.tlang.diag.Span;
 import com.thelivan.tlang.diag.TextEdit;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 class CheckerTest {
   @Test
@@ -223,5 +229,67 @@ class CheckerTest {
         "fn f() -> Int { 1 + read() }\nio fn read() -> Int { 1 }",
         E301_IMPURE_CALL,
         new Span(2, 21, 2, 27));
+  }
+
+  static Stream<Arguments> suggestedFixCases() {
+    return Stream.of(
+        Arguments.of(E003_SEMICOLON_FORBIDDEN, "module demo\nfn f() -> Int { 42; }\n"),
+        Arguments.of(
+            E204_NON_EXHAUSTIVE_MATCH,
+            "module demo\nfn f(v: Option[Int]) -> Int { match v { None -> 0 } }\n"),
+        Arguments.of(E207_UNUSED_VALUE, "module demo\nfn f() -> Int { 1\n2 }\n"),
+        Arguments.of(
+            E209_IMPLICIT_STR_CONCAT, "module demo\nfn f(n: Int) -> Str { \"Total: \" + n }\n"),
+        Arguments.of(
+            E209_IMPLICIT_STR_CONCAT,
+            "module demo\r\nfn f() -> Str { \"🌍\" /* note */ + (1 +\r\n2) }"),
+        Arguments.of(
+            E209_IMPLICIT_STR_CONCAT, "module demo\nfn f(s: Str, n: Int) -> Str { s + n }\n"),
+        Arguments.of(E301_IMPURE_CALL, "module demo\nio fn log() {}\nfn f() { log() }\n"),
+        Arguments.of(
+            E301_IMPURE_CALL, "module demo\nimport std.io\nfn f() { \"x\" |> io.println() }\n"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("suggestedFixCases")
+  void applyingSuggestedFixResolvesTheError(ErrorCode expected, String source) {
+    var diagnostics = Tlang.check("demo.tl", source);
+    var diagnostic =
+        diagnostics.stream().filter(d -> d.code() == expected).findFirst().orElseThrow();
+    assertFalse(diagnostic.suggestedFixes().isEmpty(), "Missing fix for " + expected);
+    String patched = apply(source, diagnostic.suggestedFixes().getFirst().edit());
+    var remainingErrors =
+        Tlang.check("demo.tl", patched).stream()
+            .filter(d -> d.severity() == Severity.ERROR)
+            .toList();
+    assertEquals(List.of(), remainingErrors, "Patched source still failed:\n" + patched);
+  }
+
+  private static String apply(String source, TextEdit edit) {
+    int start = offsetOf(source, edit.span().startLine(), edit.span().startCol());
+    int end = offsetOf(source, edit.span().endLine(), edit.span().endCol());
+    return source.substring(0, start) + edit.replacement() + source.substring(end);
+  }
+
+  private static int offsetOf(String source, int targetLine, int targetCol) {
+    int line = 1;
+    int col = 1;
+    int offset = 0;
+    while (offset < source.length() && (line < targetLine || col < targetCol)) {
+      int ch = source.codePointAt(offset);
+      offset += Character.charCount(ch);
+      if (ch == '\r' || ch == '\n') {
+        if (ch == '\r' && offset < source.length() && source.charAt(offset) == '\n') {
+          offset++;
+        }
+        line++;
+        col = 1;
+      } else {
+        col++;
+      }
+    }
+    assertEquals(targetLine, line, "Target line out of range");
+    assertEquals(targetCol, col, "Target column out of range");
+    return offset;
   }
 }
