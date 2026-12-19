@@ -17,8 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class ParserDiagnosticTest {
-  private static void assertSyntaxError(
-      String source, Span span, String expected, String found) {
+  private static void assertSyntaxError(String source, Span span, String expected, String found) {
     var result = Parser.parse("expr.tl", source);
     assertEquals(1, result.diagnostics().size(), () -> result.diagnostics().toString());
     var error = result.diagnostics().getFirst();
@@ -62,16 +61,67 @@ class ParserDiagnosticTest {
   }
 
   @Test
+  void comparisonAndEqualityChainsFailOnTheSecondOperator() {
+    assertSyntaxError("1 < 2 < 3", new Span(1, 7, 1, 8), "end of comparison", "<");
+    assertSyntaxError("1 >= 2 <= 3", new Span(1, 8, 1, 10), "end of comparison", "<=");
+    assertSyntaxError("1 == 2 != 3", new Span(1, 8, 1, 10), "end of equality", "!=");
+    assertSyntaxError("1 < 2 < 3 < 4", new Span(1, 7, 1, 8), "end of comparison", "<");
+    assertSyntaxError(
+        "true || 1 < 2 < 3 && false", new Span(1, 15, 1, 16), "end of comparison", "<");
+
+    var errors = Parser.parse("1 < 2 <= 3 == 4 == 5").diagnostics();
+    assertEquals(
+        List.of(new Span(1, 7, 1, 9), new Span(1, 17, 1, 19)),
+        errors.stream().map(Diagnostic::span).toList());
+    assertTrue(errors.stream().allMatch(e -> e.code() == ErrorCode.E004_SYNTAX_ERROR));
+  }
+
+  @Test
+  void chainRecoveryKeepsALeftNestedTree() {
+    var root = assertInstanceOf(Binary.class, Parser.parse("1 < 2 < 3").expression());
+    assertEquals(new Span(1, 1, 1, 10), root.span());
+    assertInstanceOf(Binary.class, root.left());
+  }
+
+  @Test
+  void parenthesesAndOtherLevelsAreNotChains() {
+    assertTrue(Parser.parse("(1 < 2) < 3").diagnostics().isEmpty());
+    assertTrue(Parser.parse("1 < 2 == 3 < 4").diagnostics().isEmpty());
+    assertTrue(Parser.parse("1 < 2 && 3 < 4 || 5 == 6").diagnostics().isEmpty());
+  }
+
+  @Test
+  void missingOperandOfNewOperatorsIsReported() {
+    assertSyntaxError("true &&", new Span(1, 8, 1, 8), "expression", "EOF");
+    assertSyntaxError("!", new Span(1, 2, 1, 2), "expression", "EOF");
+    assertSyntaxError("1 == &&", new Span(1, 6, 1, 8), "expression", "&&");
+  }
+
+  @Test
+  void surroundingLineBreaksAreAllowedButNotBetweenOperands() {
+    assertTrue(Parser.parse("\n\n1 + 2\n\n").diagnostics().isEmpty());
+    assertSyntaxError("1\n2", new Span(2, 1, 2, 2), "EOF", "2");
+    assertSyntaxError("true\n&& false", new Span(2, 1, 2, 3), "EOF", "&&");
+    assertSyntaxError("\n", new Span(2, 1, 2, 1), "expression", "EOF");
+    assertTrue(Parser.parse("1 &&\n true").diagnostics().isEmpty());
+    assertTrue(Parser.parse("(1 <\n 2\n && true)").diagnostics().isEmpty());
+  }
+
+  @Test
   void keepsLexicalErrorsAfterTrailingJunkWithoutDuplicatingThem() {
     var errors = Parser.parse("42 ) ; @").diagnostics();
-    assertEquals(List.of(ErrorCode.E004_SYNTAX_ERROR, ErrorCode.E003_SEMICOLON_FORBIDDEN,
-        ErrorCode.E001_UNEXPECTED_CHAR), errors.stream().map(Diagnostic::code).toList());
+    assertEquals(
+        List.of(
+            ErrorCode.E004_SYNTAX_ERROR,
+            ErrorCode.E003_SEMICOLON_FORBIDDEN,
+            ErrorCode.E001_UNEXPECTED_CHAR),
+        errors.stream().map(Diagnostic::code).toList());
     assertEquals(1, Parser.parse("1;").diagnostics().size());
     assertEquals(1, Parser.parse("@").diagnostics().size());
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"1__2", "1_", "1.2.3", "0x12", "2(3)", "(1 + 2", "2 */ 3", "1\u0000"})
+  @ValueSource(strings = {"1__2", "1_", "1.2.3", "0x12", "(1 + 2", "2 */ 3", "1\u0000"})
   void rejectsMalformedInput(String source) {
     assertFalse(Parser.parse(source).diagnostics().isEmpty());
   }
@@ -83,6 +133,20 @@ class ParserDiagnosticTest {
     assertTrue(result.diagnostics().isEmpty());
     assertEquals(new Span(1, 1, 1, 20_002), result.expression().span());
     assertSyntaxError(start, new Span(1, 10_002, 1, 10_002), ")", "EOF");
+  }
+
+  @Test
+  void handlesLongNotChainsAndOperatorChains() {
+    var not = Parser.parse("!".repeat(10_000) + "true");
+    assertTrue(not.diagnostics().isEmpty());
+    assertEquals(new Span(1, 1, 1, 10_005), not.expression().span());
+
+    var or = Parser.parse("true" + " || true".repeat(10_000));
+    assertTrue(or.diagnostics().isEmpty());
+    assertEquals(new Span(1, 1, 1, 80_005), or.expression().span());
+
+    var comparisons = Parser.parse("1" + " < 2".repeat(10_000));
+    assertEquals(1, comparisons.diagnostics().size());
   }
 
   @Test

@@ -5,5 +5,13 @@ public enum BinaryOp {
   SUBTRACT,
   MULTIPLY,
   DIVIDE,
-  REMAINDER
+  REMAINDER,
+  LESS,
+  LESS_EQUAL,
+  GREATER,
+  GREATER_EQUAL,
+  EQUAL,
+  NOT_EQUAL,
+  AND,
+  OR
 }

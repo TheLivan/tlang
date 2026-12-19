@@ -21,22 +21,31 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 class ParserTest {
 
-  /** Renders the AST as an S-expression: {@code (+ 1 (* 2 3))}, {@code (neg 5)}, {@code (paren 1)}. */
+  /**
+   * Renders the AST as an S-expression: {@code (+ 1 (* 2 3))}, {@code (neg 5)}, {@code (paren 1)}.
+   */
   private static String sexpr(Expression expression) {
     return switch (expression) {
       case Literal literal -> literal.token().value();
       case Unary unary -> "(" + symbol(unary.operation()) + " " + sexpr(unary.expression()) + ")";
       case Binary binary ->
-          "(" + symbol(binary.operation()) + " " + sexpr(binary.left()) + " "
-              + sexpr(binary.right()) + ")";
+          "("
+              + symbol(binary.operation())
+              + " "
+              + sexpr(binary.left())
+              + " "
+              + sexpr(binary.right())
+              + ")";
       case Paren paren -> "(paren " + sexpr(paren.expression()) + ")";
-      case ErrorExpression error -> "<error>";
+      case ErrorExpression ignored -> "<error>";
+      default -> throw new AssertionError("Unexpected expression: " + expression);
     };
   }
 
   private static String symbol(UnaryOp operation) {
     return switch (operation) {
       case NEGATE -> "neg";
+      case NOT -> "not";
     };
   }
 
@@ -47,6 +56,14 @@ class ParserTest {
       case MULTIPLY -> "*";
       case DIVIDE -> "/";
       case REMAINDER -> "%";
+      case LESS -> "<";
+      case LESS_EQUAL -> "<=";
+      case GREATER -> ">";
+      case GREATER_EQUAL -> ">=";
+      case EQUAL -> "==";
+      case NOT_EQUAL -> "!=";
+      case AND -> "&&";
+      case OR -> "||";
     };
   }
 
@@ -131,6 +148,48 @@ class ParserTest {
     assertEquals(expected, sexpr(parseValid(source)));
   }
 
+  @ParameterizedTest(name = "{0}  =>  {1}")
+  @CsvSource(
+      delimiter = '~',
+      quoteCharacter = '\'',
+      textBlock =
+          """
+          true                                  ~ true
+          "hi"                                  ~ "hi"
+          !true                                 ~ (not true)
+          !!false                               ~ (not (not false))
+          !-1 == -!2                            ~ (== (not (neg 1)) (neg (not 2)))
+          1 + 2 < 3 * 4                         ~ (< (+ 1 2) (* 3 4))
+          1 <= 2 == 3 >= 4                      ~ (== (<= 1 2) (>= 3 4))
+          1 < 2 != 3 > 4                        ~ (!= (< 1 2) (> 3 4))
+          1 == 2 && 3 != 4                      ~ (&& (== 1 2) (!= 3 4))
+          true || false && true                 ~ (|| true (&& false true))
+          true && false || true && false        ~ (|| (&& true false) (&& true false))
+          true || false || true                 ~ (|| (|| true false) true)
+          true && false && true                 ~ (&& (&& true false) true)
+          (true || false) && true               ~ (&& (paren (|| true false)) true)
+          (1 < 2) < 3                           ~ (< (paren (< 1 2)) 3)
+          1 < 2 == true                         ~ (== (< 1 2) true)
+          !true && !false                       ~ (&& (not true) (not false))
+          -1 < 2 && "a" == "b"                  ~ (&& (< (neg 1) 2) (== "a" "b"))
+          """)
+  void logicalComparisonAndEqualityOperators(String source, String expected) {
+    assertEquals(expected, sexpr(parseValid(source)));
+  }
+
+  @Test
+  void spansOfBooleanStringAndNotNodes() {
+    var root = assertInstanceOf(Binary.class, parseValid("!true && \"s\" == \"t\""));
+    assertEquals(BinaryOp.AND, root.operation());
+    assertEquals(new Span(1, 1, 1, 20), root.span());
+    var not = assertInstanceOf(Unary.class, root.left());
+    assertEquals(new Span(1, 1, 1, 6), not.span());
+    assertEquals(new Span(1, 2, 1, 6), not.expression().span());
+    var equality = assertInstanceOf(Binary.class, root.right());
+    assertEquals(new Span(1, 10, 1, 20), equality.span());
+    assertEquals("\"s\"", assertInstanceOf(Literal.class, equality.left()).token().value());
+  }
+
   @Test
   void literalKeepsTokenValue() {
     var literal = assertInstanceOf(Literal.class, parseValid("42"));
@@ -188,7 +247,9 @@ class ParserTest {
     var outer = assertInstanceOf(Paren.class, parseValid("((1))"));
     assertEquals(new Span(1, 1, 1, 6), outer.span());
     assertEquals(new Span(1, 2, 1, 5), outer.expression().span());
-    assertEquals(new Span(1, 3, 1, 4), assertInstanceOf(Paren.class, outer.expression()).expression().span());
+    assertEquals(
+        new Span(1, 3, 1, 4),
+        assertInstanceOf(Paren.class, outer.expression()).expression().span());
   }
 
   @Test
