@@ -25,6 +25,19 @@ class StdlibTest {
                   case IS_EMPTY, LEN -> 1;
                   case GET, PUSH, CONCAT -> 2;
                 };
+            case Stdlib.Signature.MapGeneric map ->
+                switch (map) {
+                  case EMPTY -> 0;
+                  case LEN, KEYS, VALUES -> 1;
+                  case GET, REMOVE, CONTAINS_KEY -> 2;
+                  case PUT -> 3;
+                };
+            case Stdlib.Signature.SetGeneric set ->
+                switch (set) {
+                  case EMPTY -> 0;
+                  case OF, LEN, TO_LIST -> 1;
+                  case ADD, REMOVE, CONTAINS -> 2;
+                };
           };
       boolean matched =
           Arrays.stream(owner.getMethods())

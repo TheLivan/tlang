@@ -17,6 +17,7 @@ import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
+import com.thelivan.tlang.ast.MapLiteral;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Member;
 import com.thelivan.tlang.ast.Name;
@@ -196,6 +197,8 @@ final class JavaEmitter {
       case "Bool" -> "boolean";
       case "Str" -> "java.lang.String";
       case "List" -> "tlang.runtime.TList" + generics(type);
+      case "Map" -> "tlang.runtime.TMap" + generics(type);
+      case "Set" -> "tlang.runtime.TSet" + generics(type);
       case "Result", "Option", "Unit" -> "tlang.runtime." + type.name() + generics(type);
       default -> type.name();
     };
@@ -265,6 +268,7 @@ final class JavaEmitter {
             list.elements().stream().map(this::expression).collect(Collectors.joining(", "));
         yield store(list, "new tlang.runtime.TList<>(java.util.List.of(" + items + "))");
       }
+      case MapLiteral map -> map(map);
       case InterpolatedString string -> {
         var parts = new StringJoiner(" + ");
         for (var part : string.parts()) {
@@ -429,6 +433,22 @@ final class JavaEmitter {
       case Binary b -> binary(b);
       default -> throw new IllegalStateException("Unchecked expression " + expr.getClass());
     };
+  }
+
+  private String map(MapLiteral map) {
+    if (map.entries().isEmpty()) {
+      return store(map, "new tlang.runtime.TMap<>(java.util.Map.of())");
+    }
+    String entries = local();
+    line(
+        map.span(),
+        "var " + entries + " = new java.util.LinkedHashMap" + generics(checked.type(map)) + "();");
+    for (MapLiteral.Entry entry : map.entries()) {
+      String key = expression(entry.key());
+      String value = expression(entry.value());
+      line(map.span(), entries + ".put(" + key + ", " + value + ");");
+    }
+    return store(map, "new tlang.runtime.TMap<>(" + entries + ")");
   }
 
   private String invoke(Expression expr, List<Expression> arguments, Span span) {

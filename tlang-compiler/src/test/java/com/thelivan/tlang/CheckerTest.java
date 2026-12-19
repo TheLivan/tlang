@@ -140,7 +140,7 @@ class CheckerTest {
 
   @Test
   void unknownImport() {
-    error("import std.math", E102_UNKNOWN_MODULE, new Span(2, 8, 2, 16));
+    error("import std.unknown", E102_UNKNOWN_MODULE, new Span(2, 8, 2, 19));
   }
 
   @Test

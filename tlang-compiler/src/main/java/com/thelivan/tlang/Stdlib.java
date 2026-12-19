@@ -23,6 +23,27 @@ final class Stdlib {
       PUSH,
       CONCAT
     }
+
+    enum MapGeneric implements Signature {
+      EMPTY,
+      LEN,
+      GET,
+      PUT,
+      REMOVE,
+      CONTAINS_KEY,
+      KEYS,
+      VALUES
+    }
+
+    enum SetGeneric implements Signature {
+      EMPTY,
+      OF,
+      ADD,
+      REMOVE,
+      CONTAINS,
+      LEN,
+      TO_LIST
+    }
   }
 
   record Function(
@@ -92,6 +113,38 @@ final class Stdlib {
     add(modules, list("concat", Signature.ListGeneric.CONCAT));
     add(modules, pure("std.list", "sum", "tlang.std.StdList", INT, ints));
     add(modules, pure("std.list", "range", "tlang.std.StdList", ints, INT, INT));
+    add(modules, map("empty", Signature.MapGeneric.EMPTY));
+    add(modules, map("len", Signature.MapGeneric.LEN));
+    add(modules, map("get", Signature.MapGeneric.GET));
+    add(modules, map("put", Signature.MapGeneric.PUT));
+    add(modules, map("remove", Signature.MapGeneric.REMOVE));
+    add(modules, map("containsKey", Signature.MapGeneric.CONTAINS_KEY));
+    add(modules, map("keys", Signature.MapGeneric.KEYS));
+    add(modules, map("values", Signature.MapGeneric.VALUES));
+    add(modules, set("empty", Signature.SetGeneric.EMPTY));
+    add(modules, set("of", Signature.SetGeneric.OF));
+    add(modules, set("add", Signature.SetGeneric.ADD));
+    add(modules, set("remove", Signature.SetGeneric.REMOVE));
+    add(modules, set("contains", Signature.SetGeneric.CONTAINS));
+    add(modules, set("len", Signature.SetGeneric.LEN));
+    add(modules, set("toList", Signature.SetGeneric.TO_LIST));
+    add(modules, pure("std.math", "abs", "tlang.std.StdMath", INT, INT));
+    add(modules, pure("std.math", "min", "tlang.std.StdMath", INT, INT, INT));
+    add(modules, pure("std.math", "max", "tlang.std.StdMath", INT, INT, INT));
+    add(modules, pure("std.math", "toFloat", "tlang.std.StdMath", FLOAT, INT));
+    add(modules, pure("std.math", "toInt", "tlang.std.StdMath", INT, FLOAT));
+    add(
+        modules,
+        pure(
+            "std.math",
+            "divSafe",
+            "tlang.std.StdMath",
+            new Type("Option", List.of(INT)),
+            INT,
+            INT));
+    add(modules, pure("std.math", "wrappingAdd", "tlang.std.StdMath", INT, INT, INT));
+    add(modules, pure("std.math", "wrappingSub", "tlang.std.StdMath", INT, INT, INT));
+    add(modules, pure("std.math", "wrappingMul", "tlang.std.StdMath", INT, INT, INT));
     var frozen = new LinkedHashMap<String, Map<String, Function>>();
     modules.forEach((module, functions) -> frozen.put(module, Map.copyOf(functions)));
     return Map.copyOf(frozen);
@@ -116,5 +169,13 @@ final class Stdlib {
 
   private static Function list(String name, Signature.ListGeneric signature) {
     return new Function("std.list", name, false, signature, "tlang.std.StdList." + name, false);
+  }
+
+  private static Function map(String name, Signature.MapGeneric signature) {
+    return new Function("std.map", name, false, signature, "tlang.std.StdMap." + name, false);
+  }
+
+  private static Function set(String name, Signature.SetGeneric signature) {
+    return new Function("std.set", name, false, signature, "tlang.std.StdSet." + name, false);
   }
 }

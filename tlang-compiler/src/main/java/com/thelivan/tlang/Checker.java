@@ -22,6 +22,7 @@ import static com.thelivan.tlang.diag.ErrorCode.E205_UNREACHABLE_ARM;
 import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
 import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
+import static com.thelivan.tlang.diag.ErrorCode.E210_NOT_HASHABLE;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 import static com.thelivan.tlang.diag.ErrorCode.E304_ASSIGN_TO_IMMUTABLE;
 
@@ -42,6 +43,7 @@ import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.InterpolatedString;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
+import com.thelivan.tlang.ast.MapLiteral;
 import com.thelivan.tlang.ast.Match;
 import com.thelivan.tlang.ast.Member;
 import com.thelivan.tlang.ast.Name;
@@ -203,6 +205,7 @@ final class Checker {
           }
           case Literal literal -> literal(literal);
           case ListLiteral list -> list(list, expected);
+          case MapLiteral map -> map(map, expected);
           case InterpolatedString string -> {
             for (var part : string.parts()) {
               if (part instanceof InterpolatedString.Embedded embedded) {
@@ -483,6 +486,8 @@ final class Checker {
         yield result;
       }
       case Stdlib.Signature.ListGeneric list -> listCall(span, args, list, expected);
+      case Stdlib.Signature.MapGeneric map -> mapCall(span, args, map, expected);
+      case Stdlib.Signature.SetGeneric set -> setCall(span, args, set, expected);
     };
   }
 
@@ -494,11 +499,69 @@ final class Checker {
     return element.equals(UNKNOWN) ? UNKNOWN : new Type("Option", List.of(element));
   }
 
+  private static Type mapType(Type key, Type value) {
+    return key.equals(UNKNOWN) || value.equals(UNKNOWN)
+        ? UNKNOWN
+        : new Type("Map", List.of(key, value));
+  }
+
+  private static Type setType(Type element) {
+    return element.equals(UNKNOWN) ? UNKNOWN : new Type("Set", List.of(element));
+  }
+
   private static boolean isEmptyList(Expression expr) {
     while (expr instanceof Paren paren) {
       expr = paren.expression();
     }
     return expr instanceof ListLiteral list && list.elements().isEmpty();
+  }
+
+  private static boolean isEmptyMap(Expression expr) {
+    while (expr instanceof Paren paren) {
+      expr = paren.expression();
+    }
+    if (expr instanceof MapLiteral map) {
+      return map.entries().isEmpty();
+    }
+    return expr instanceof Call call
+        && Symbols.path(call.callee()).equals("map.empty")
+        && call.arguments().isEmpty();
+  }
+
+  private static boolean isEmptySet(Expression expr) {
+    while (expr instanceof Paren paren) {
+      expr = paren.expression();
+    }
+    return expr instanceof Call call
+        && Symbols.path(call.callee()).equals("set.empty")
+        && call.arguments().isEmpty();
+  }
+
+  private Type map(MapLiteral map, Type expected) {
+    boolean hint = expected.name().equals("Map");
+    Type keyType = hint ? expected.arguments().getFirst() : UNKNOWN;
+    Type valueType = hint ? expected.arguments().getLast() : UNKNOWN;
+    if (map.entries().isEmpty() && keyType.equals(UNKNOWN)) {
+      problems.error(E201_TYPE_ANNOTATION_NEEDED, map.span(), "Provide a type for the empty map");
+      return UNKNOWN;
+    }
+    for (MapLiteral.Entry entry : map.entries()) {
+      Type key = check(entry.key(), keyType);
+      if (keyType.equals(UNKNOWN)) {
+        keyType = key;
+      }
+      Type value = check(entry.value(), valueType);
+      if (valueType.equals(UNKNOWN)) {
+        valueType = value;
+      }
+    }
+    if (!map.entries().isEmpty() && !keyType.equals(UNKNOWN) && !symbols.isHashable(keyType)) {
+      problems.error(
+          E210_NOT_HASHABLE,
+          map.entries().getFirst().key().span(),
+          "Type '" + keyType + "' is not Hashable");
+    }
+    return mapType(keyType, valueType);
   }
 
   private Type listElement(Expression expr, Type expectedList) {
@@ -567,6 +630,197 @@ final class Checker {
       listElement(other, listType(element));
     }
     return hint.equals(UNKNOWN) ? listType(element) : hint;
+  }
+
+  private Type mapValue(Expression expr, Type expectedMap) {
+    Type actual = check(expr, expectedMap);
+    if (actual.equals(UNKNOWN)) {
+      return UNKNOWN;
+    }
+    if (actual.name().equals("Map")) {
+      return actual;
+    }
+    if (expectedMap.equals(UNKNOWN)) {
+      problems.report(
+          E202_TYPE_MISMATCH,
+          expr.span(),
+          "Expected Map[K, V], found " + actual,
+          "Map[K, V]",
+          actual.toString(),
+          List.of());
+    }
+    return UNKNOWN;
+  }
+
+  private Type mapCall(
+      Span span, List<Expression> args, Stdlib.Signature.MapGeneric kind, Type expected) {
+    int arity =
+        switch (kind) {
+          case EMPTY -> 0;
+          case LEN, KEYS, VALUES -> 1;
+          case GET, REMOVE, CONTAINS_KEY -> 2;
+          case PUT -> 3;
+        };
+    if (!problems.arity(span, arity, args.size())) {
+      for (Expression arg : args) {
+        if (!isEmptyMap(arg)) {
+          check(arg, UNKNOWN);
+        }
+      }
+      return UNKNOWN;
+    }
+    if (kind == Stdlib.Signature.MapGeneric.EMPTY) {
+      if (!expected.name().equals("Map")) {
+        problems.error(E201_TYPE_ANNOTATION_NEEDED, span, "Provide a type for the empty map");
+        return UNKNOWN;
+      }
+      return expected;
+    }
+    if (kind == Stdlib.Signature.MapGeneric.PUT) {
+      return putCall(args, expected);
+    }
+    Type hint =
+        expected.name().equals("Map") && kind == Stdlib.Signature.MapGeneric.REMOVE
+            ? expected
+            : UNKNOWN;
+    Type map = mapValue(args.getFirst(), hint);
+    Type key = map.name().equals("Map") ? map.arguments().getFirst() : UNKNOWN;
+    Type value = map.name().equals("Map") ? map.arguments().getLast() : UNKNOWN;
+    return switch (kind) {
+      case LEN -> INT;
+      case KEYS -> listType(key);
+      case VALUES -> listType(value);
+      case GET -> {
+        check(args.get(1), key);
+        yield optionType(value);
+      }
+      case REMOVE -> {
+        check(args.get(1), key);
+        yield hint.equals(UNKNOWN) ? mapType(key, value) : hint;
+      }
+      case CONTAINS_KEY -> {
+        check(args.get(1), key);
+        yield BOOL;
+      }
+      case EMPTY, PUT -> throw new IllegalStateException("Handled above");
+    };
+  }
+
+  private Type putCall(List<Expression> args, Type expected) {
+    Type expectedMap = expected.name().equals("Map") ? expected : UNKNOWN;
+    Expression mapExpr = args.getFirst();
+    Expression keyExpr = args.get(1);
+    Expression valueExpr = args.get(2);
+    if (expectedMap.equals(UNKNOWN) && isEmptyMap(mapExpr)) {
+      Type key = check(keyExpr, UNKNOWN);
+      Type value = check(valueExpr, UNKNOWN);
+      if (!key.equals(UNKNOWN) && !symbols.isHashable(key)) {
+        problems.error(E210_NOT_HASHABLE, keyExpr.span(), "Type '" + key + "' is not Hashable");
+      }
+      Type map = mapType(key, value);
+      if (!map.equals(UNKNOWN)) {
+        check(mapExpr, map);
+      }
+      return map;
+    }
+    Type map = mapValue(mapExpr, expectedMap);
+    Type key = map.name().equals("Map") ? map.arguments().getFirst() : UNKNOWN;
+    Type value = map.name().equals("Map") ? map.arguments().getLast() : UNKNOWN;
+    check(keyExpr, key);
+    check(valueExpr, value);
+    return expectedMap.equals(UNKNOWN) ? mapType(key, value) : expectedMap;
+  }
+
+  private Type setValue(Expression expr, Type expectedSet) {
+    Type actual = check(expr, expectedSet);
+    if (actual.equals(UNKNOWN)) {
+      return UNKNOWN;
+    }
+    if (actual.name().equals("Set")) {
+      return actual;
+    }
+    if (expectedSet.equals(UNKNOWN)) {
+      problems.report(
+          E202_TYPE_MISMATCH,
+          expr.span(),
+          "Expected Set[T], found " + actual,
+          "Set[T]",
+          actual.toString(),
+          List.of());
+    }
+    return UNKNOWN;
+  }
+
+  private Type setCall(
+      Span span, List<Expression> args, Stdlib.Signature.SetGeneric kind, Type expected) {
+    int arity =
+        switch (kind) {
+          case EMPTY -> 0;
+          case OF, LEN, TO_LIST -> 1;
+          case ADD, REMOVE, CONTAINS -> 2;
+        };
+    if (!problems.arity(span, arity, args.size())) {
+      for (Expression arg : args) {
+        if (!isEmptyMap(arg) && !isEmptyList(arg) && !isEmptySet(arg)) {
+          check(arg, UNKNOWN);
+        }
+      }
+      return UNKNOWN;
+    }
+    if (kind == Stdlib.Signature.SetGeneric.EMPTY) {
+      if (!expected.name().equals("Set")) {
+        problems.error(E201_TYPE_ANNOTATION_NEEDED, span, "Provide a type for the empty set");
+        return UNKNOWN;
+      }
+      return expected;
+    }
+    if (kind == Stdlib.Signature.SetGeneric.OF) {
+      Expression xs = args.getFirst();
+      Type hint =
+          expected.name().equals("Set")
+              ? new Type("List", List.of(expected.arguments().getFirst()))
+              : UNKNOWN;
+      Type element = listElement(xs, hint);
+      if (!element.equals(UNKNOWN) && !symbols.isHashable(element)) {
+        problems.error(E210_NOT_HASHABLE, xs.span(), "Type '" + element + "' is not Hashable");
+      }
+      return expected.name().equals("Set") ? expected : setType(element);
+    }
+    Type hint =
+        expected.name().equals("Set")
+                && (kind == Stdlib.Signature.SetGeneric.ADD
+                    || kind == Stdlib.Signature.SetGeneric.REMOVE)
+            ? expected
+            : UNKNOWN;
+    Expression setExpr = args.getFirst();
+    if (kind == Stdlib.Signature.SetGeneric.ADD && hint.equals(UNKNOWN) && isEmptySet(setExpr)) {
+      Expression valueExpr = args.get(1);
+      Type element = check(valueExpr, UNKNOWN);
+      if (!element.equals(UNKNOWN) && !symbols.isHashable(element)) {
+        problems.error(
+            E210_NOT_HASHABLE, valueExpr.span(), "Type '" + element + "' is not Hashable");
+      }
+      Type set = setType(element);
+      if (!set.equals(UNKNOWN)) {
+        check(setExpr, set);
+      }
+      return set;
+    }
+    Type set = setValue(setExpr, hint);
+    Type element = set.name().equals("Set") ? set.arguments().getFirst() : UNKNOWN;
+    return switch (kind) {
+      case LEN -> INT;
+      case TO_LIST -> listType(element);
+      case CONTAINS -> {
+        check(args.get(1), element);
+        yield BOOL;
+      }
+      case ADD, REMOVE -> {
+        check(args.get(1), element);
+        yield hint.equals(UNKNOWN) ? setType(element) : hint;
+      }
+      case EMPTY, OF -> throw new IllegalStateException("Handled above");
+    };
   }
 
   private Type unknownCall(Expression target, List<Expression> args) {

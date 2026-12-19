@@ -2,6 +2,7 @@ package com.thelivan.tlang;
 
 import static com.thelivan.tlang.diag.ErrorCode.E004_SYNTAX_ERROR;
 import static com.thelivan.tlang.diag.ErrorCode.E104_DUPLICATE_DECLARATION;
+import static com.thelivan.tlang.diag.ErrorCode.E210_NOT_HASHABLE;
 
 import com.thelivan.tlang.ast.Declaration;
 import com.thelivan.tlang.ast.Declaration.Function;
@@ -19,6 +20,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 final class Symbols {
   private final Problems problems;
@@ -27,7 +29,7 @@ final class Symbols {
       new LinkedHashMap<>(
           Map.of(
               "Int", 0, "Str", 0, "Unit", 0, "Float", 0, "Bool", 0, "Option", 1, "Result", 2,
-              "List", 1));
+              "List", 1, "Map", 2, "Set", 1));
 
   Symbols(SourceModule module, Problems problems) {
     this.problems = problems;
@@ -93,7 +95,51 @@ final class Symbols {
     for (TypeRef argument : ref.arguments()) {
       valid &= validate(argument);
     }
+    if (valid && (name.equals("Map") || name.equals("Set"))) {
+      Type key = Type.from(ref.arguments().getFirst());
+      if (!isHashable(key)) {
+        problems.error(
+            E210_NOT_HASHABLE,
+            ref.arguments().getFirst().name().span(),
+            "Type '" + key + "' is not Hashable");
+      }
+    }
     return valid;
+  }
+
+  boolean isHashable(Type type) {
+    return isHashable(type, new HashSet<>());
+  }
+
+  private boolean isHashable(Type type, Set<String> visiting) {
+    if (type.equals(Type.UNKNOWN) || type.equals(Type.NEVER)) {
+      return true;
+    }
+    return switch (type.name()) {
+      case "Float", "Map" -> false;
+      case "Int", "Bool", "Str", "Unit" -> true;
+      case "Option", "List", "Set" -> isHashable(type.arguments().getFirst(), visiting);
+      case "Result" ->
+          isHashable(type.arguments().getFirst(), visiting)
+              && isHashable(type.arguments().getLast(), visiting);
+      default -> {
+        if (!visiting.add(type.name())) {
+          yield true;
+        }
+        boolean result =
+            switch (declarations.get(type.name())) {
+              case Struct s ->
+                  s.fields().stream().allMatch(f -> isHashable(Type.from(f.type()), visiting));
+              case Sum s ->
+                  s.variants().stream()
+                      .flatMap(v -> v.fields().stream())
+                      .allMatch(f -> isHashable(Type.from(f.type()), visiting));
+              case null, default -> true;
+            };
+        visiting.remove(type.name());
+        yield result;
+      }
+    };
   }
 
   // A variant's payload types are concrete once the subject of a match is known.
