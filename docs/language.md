@@ -78,6 +78,16 @@ Import `std.str` for the following pure functions.
 | `str.parseInt(s)`, `str.parseFloat(s)` | Return a `Result` with a string error on invalid input. Both accept signed decimal numbers without surrounding whitespace. Floats can include an exponent and must be finite. |
 | `str.fromInt(n)`, `str.fromFloat(x)` | Convert a number to a string. |
 
+## Control flow and updates
+
+Local mutable variables use `var` and can be updated with `=`. Loops (`for x in xs`, `while cond`), early `return`, and `panic("msg")` work inside both pure `fn` and `io fn`. Record fields stay immutable; update them with `rec with { field: value }`. Match arms also support boolean guards (`Some(n) if n > 0 -> n`), and guarded arms do not count toward exhaustiveness.
+
+## Maps, sets and math
+
+Import `std.map`, `std.set`, or `std.math` for immutable maps (`#{k: v}` / `Map[K, V]`), sets (`Set[T]`), and integer/float math (`abs`, `min`, `max`, `toFloat`, `toInt`, `divSafe`, `wrappingAdd`, `wrappingSub`, `wrappingMul`). Map keys and set elements must be `Hashable` (`Float` and `Map` are rejected with `E210_NOT_HASHABLE`).
+
+`std.io` provides `println`, `print`, `readLine`, `readFile`, and `writeFile`, all marked `io fn`.
+
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. The compiler currently supports flat match patterns and the functions from `std.io`, `std.list` and `std.str` described above. Lambdas, `list.map`, `list.filter`, `list.fold`, multi-module builds, user-defined generics, contracts and calls into arbitrary Java code are still pending. The parser recognizes map literals and `with` updates, but the compiler cannot build them yet.
+The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Multi-module builds, built-in `test`/`assert`, contracts (`requires`/`ensures`), lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.
