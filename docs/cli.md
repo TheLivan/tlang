@@ -1,0 +1,62 @@
+# Using the tlang CLI
+
+Run these commands from the repository root with JDK 21 installed. The Gradle wrapper builds the CLI and its dependencies. The `PATH` change lasts for the current shell session.
+
+```sh
+./gradlew :tlang-cli:installDist
+export PATH="$PWD/tlang-cli/build/install/tlang/bin:$PATH"
+tlang --help
+```
+
+## Check, run and build
+
+```sh
+tlang check --json examples/quantity.tl
+tlang run examples/quantity.tl
+tlang build examples/quantity.tl -o build/quantity
+```
+
+**Check** parses and type-checks a file in memory. Omit `--json` for human-readable errors. JSON diagnostics include a stable code, severity, file, span and any suggested edits. Lines and columns start at one. The end position is exclusive.
+
+**Run** builds in a temporary directory and starts a separate JVM. The entry point is a parameterless `main()` returning `Unit`. It can be private or public. Arguments after `--` reach the Java launcher, but tlang has no API to read them yet.
+
+**Build** writes Java 21 classes to the output directory, which defaults to `build/tlang`. Generated Java files live under `sources/`. Each adjacent `.java.map.tsv` file maps generated statements to source spans. Stack traces still display Java locations.
+
+The CLI exits with 0 for success, 1 for compilation or I/O errors and 2 for invalid arguments. A launched program can also return its own exit code.
+
+## Calling tlang from Java
+
+```sh
+./gradlew demo
+```
+
+The demo compiles [pricing.tl](../tlang-cli/src/demo/billing/pricing.tl) and runs [Billing.java](../tlang-cli/src/demo/Billing.java) with assertions enabled. It checks full price, discounts, invalid input and missing orders, then prints `Total = Ok[value=75]`.
+
+```java
+var order = new Order(100, new Discount.Fixed(25));
+var total = pricing.total(order);
+```
+
+The module `billing.pricing` becomes class `pricing` in package `billing`. Public functions become static methods. Records and sealed interfaces are nested in the module class. Java callers need the generated classes and the `tlang-runtime` JAR on their classpath.
+
+## Native CLI
+
+The native executable runs `check` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
+
+```sh
+./gradlew :tlang-cli:nativeCompile
+export PATH="$PWD/tlang-cli/build/native/nativeCompile:$PATH"
+tlang check --json examples/quantity.tl
+./gradlew :tlang-cli:nativeCliTest
+```
+
+You can copy the executable to another directory on the same platform. It embeds the runtime JAR and extracts it temporarily for `build` and `run`. These commands require JDK 21 or newer. The native CLI looks for `javac` and `java` in `$JAVA_HOME/bin` when set, otherwise on `PATH`. The JVM CLI uses the in-process Java compiler.
+
+## Developing the compiler
+
+```sh
+./gradlew spotlessApply  # Format Java with Google Java Format
+./gradlew check          # Run the JVM checks and Java interop demo
+```
+
+All three modules compile with `--release 21 -Xlint:all -Werror`. The checks include Spotless, [PMD](../config/pmd/ruleset.xml), JUnit and the Java interop demo. CI runs on Linux and macOS. The Linux job also runs the CLI tests against the native executable.
