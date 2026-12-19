@@ -458,10 +458,6 @@ final class JavaEmitter {
         line(span, "throw new tlang.runtime.TPanicException(" + args + ");");
         yield "tlang.runtime.Unit.INSTANCE";
       }
-      case Checked.Target.Std(var fn) when fn.voidReturn() -> {
-        line(span, fn.javaTarget() + "(" + args + ");");
-        yield "tlang.runtime.Unit.INSTANCE";
-      }
       case Checked.Target.Std(var fn) -> store(expr, fn.javaTarget() + "(" + args + ")");
       case Checked.Target.Function(var name) -> store(expr, identifier(name) + "(" + args + ")");
       case Checked.Target.Variant(var owner, var name) -> construct(expr, owner, name, args);

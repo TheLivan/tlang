@@ -11,9 +11,6 @@ class StdlibTest {
   @Test
   void everyRuntimeTargetMatchesPublicStaticMethodArity() throws ClassNotFoundException {
     for (Stdlib.Function fn : Stdlib.all()) {
-      if (!fn.javaTarget().startsWith("tlang.std.")) {
-        continue;
-      }
       int dot = fn.javaTarget().lastIndexOf('.');
       Class<?> owner = Class.forName(fn.javaTarget().substring(0, dot));
       String methodName = fn.javaTarget().substring(dot + 1);
@@ -46,7 +43,7 @@ class StdlibTest {
                       Modifier.isStatic(m.getModifiers())
                           && m.getName().equals(methodName)
                           && m.getParameterCount() == arity
-                          && (m.getReturnType() == void.class) == fn.voidReturn());
+                          && m.getReturnType() != void.class);
       assertTrue(matched, "Missing or incompatible runtime method for " + fn.javaTarget());
     }
   }

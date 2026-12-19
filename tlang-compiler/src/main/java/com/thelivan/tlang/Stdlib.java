@@ -46,13 +46,7 @@ final class Stdlib {
     }
   }
 
-  record Function(
-      String module,
-      String name,
-      boolean io,
-      Signature signature,
-      String javaTarget,
-      boolean voidReturn) {}
+  record Function(String module, String name, boolean io, Signature signature, String javaTarget) {}
 
   private static final Map<String, Map<String, Function>> MODULES = build();
 
@@ -73,15 +67,12 @@ final class Stdlib {
 
   private static Map<String, Map<String, Function>> build() {
     var modules = new LinkedHashMap<String, Map<String, Function>>();
-    add(
-        modules,
-        new Function(
-            "std.io",
-            "println",
-            true,
-            new Signature.Fixed(List.of(STR), UNIT),
-            "java.lang.System.out.println",
-            true));
+    Type strResult = new Type("Result", List.of(STR, STR));
+    add(modules, io("println", UNIT, STR));
+    add(modules, io("print", UNIT, STR));
+    add(modules, io("readLine", strResult));
+    add(modules, io("readFile", strResult, STR));
+    add(modules, io("writeFile", new Type("Result", List.of(UNIT, STR)), STR, STR));
     Type strings = new Type("List", List.of(STR));
     Type ints = new Type("List", List.of(INT));
     add(modules, pure("std.str", "len", "tlang.std.StdStr", INT, STR));
@@ -156,26 +147,30 @@ final class Stdlib {
         .put(function.name(), function);
   }
 
+  private static Function io(String name, Type result, Type... params) {
+    return new Function(
+        "std.io",
+        name,
+        true,
+        new Signature.Fixed(List.of(params), result),
+        "tlang.std.StdIo." + name);
+  }
+
   private static Function pure(
       String module, String name, String owner, Type result, Type... params) {
     return new Function(
-        module,
-        name,
-        false,
-        new Signature.Fixed(List.of(params), result),
-        owner + "." + name,
-        false);
+        module, name, false, new Signature.Fixed(List.of(params), result), owner + "." + name);
   }
 
   private static Function list(String name, Signature.ListGeneric signature) {
-    return new Function("std.list", name, false, signature, "tlang.std.StdList." + name, false);
+    return new Function("std.list", name, false, signature, "tlang.std.StdList." + name);
   }
 
   private static Function map(String name, Signature.MapGeneric signature) {
-    return new Function("std.map", name, false, signature, "tlang.std.StdMap." + name, false);
+    return new Function("std.map", name, false, signature, "tlang.std.StdMap." + name);
   }
 
   private static Function set(String name, Signature.SetGeneric signature) {
-    return new Function("std.set", name, false, signature, "tlang.std.StdSet." + name, false);
+    return new Function("std.set", name, false, signature, "tlang.std.StdSet." + name);
   }
 }

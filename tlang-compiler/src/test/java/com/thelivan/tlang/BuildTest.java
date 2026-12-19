@@ -287,6 +287,28 @@ class BuildTest {
   }
 
   @Test
+  void stdIoFileOperationsRunFromIoFn() throws Exception {
+    String source =
+        """
+        module demo
+        import std.io
+        pub io fn roundTrip(path: Str, text: Str) -> Result[Str, Str] {
+          let _ = io.writeFile(path, text)?
+          io.readFile(path)
+        }
+        """;
+    assertEquals(List.of(), Tlang.build("demo.tl", source, output));
+    Path file = output.resolve("note.txt");
+    try (var loader = loader()) {
+      var demo = loader.loadClass("demo");
+      assertEquals(
+          new Result.Ok<>("hello"),
+          demo.getMethod("roundTrip", String.class, String.class)
+              .invoke(null, file.toString(), "hello"));
+    }
+  }
+
+  @Test
   void todoInSuggestedArmIsAllowedOnlyDuringCheck() throws IOException {
     String source = "module demo\nfn f(v: Option[Int]) -> Int { match v { None -> 0 } }";
     var edit = Tlang.check("demo.tl", source).getFirst().suggestedFixes().getFirst().edit();

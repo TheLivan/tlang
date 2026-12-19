@@ -352,6 +352,10 @@ class CheckerTest {
   void pureCannotCallImpure() {
     var d = error("io fn log() {}\nfn f() { log() }", E301_IMPURE_CALL, new Span(3, 10, 3, 15));
     assertEquals(new TextEdit(new Span(3, 1, 3, 3), "io fn"), d.suggestedFixes().getFirst().edit());
+    error(
+        "import std.io\nfn f() -> Result[Str, Str] { io.readFile(\"a.txt\") }",
+        E301_IMPURE_CALL,
+        new Span(3, 30, 3, 50));
   }
 
   @Test
