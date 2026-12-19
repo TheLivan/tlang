@@ -2,6 +2,14 @@
 
 The compiler accepts one module per file. Start with [quantity.tl](../examples/quantity.tl) and the [CLI instructions](cli.md).
 
+## Modules and constants
+
+Use `import app.pricing` to call `pricing.tax(150)` or `import app.pricing.{tax}` to call `tax(150)`. Declarations are private by default. Mark each exported declaration and each user-defined type in its public signature with `pub`. Imports must be acyclic.
+
+For [multi-module projects](cli.md#multi-module-projects), use dotted names such as `app.pricing`. A module with a single name such as `pricing` lives in Java's unnamed package and cannot be imported from a named package.
+
+Module-level `let` bindings require an explicit type and a pure initializer. Constants can refer to later declarations. The compiler orders them by dependency, including references inside called functions. A cycle through any branch of an initializer or a called function produces `E109_CYCLIC_CONSTANT`. Functions can still call each other recursively.
+
 ## Functions and effects
 
 A function declared with `fn` can only call pure functions. Use `io fn` for code that prints or calls another I/O function. Moving `io.println` into `describe` in the example triggers `E301_IMPURE_CALL`.
@@ -90,4 +98,4 @@ Import `std.map`, `std.set`, or `std.math` for immutable maps (`#{k: v}` / `Map[
 
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Multi-module builds, built-in `test`/`assert`, contracts (`requires`/`ensures`), lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.
+The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Built-in `test`/`assert`, contracts (`requires`/`ensures`), lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.

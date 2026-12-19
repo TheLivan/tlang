@@ -1,6 +1,6 @@
 ![tlang](docs/banner.svg)
 
-tlang is an experimental JVM language for code written by AI agents and reviewed by people. It compiles one module at a time to Java 21.
+tlang is an experimental JVM language for code written by AI agents and reviewed by people. It compiles individual files and [multi-module projects](docs/cli.md#multi-module-projects) to Java 21.
 
 Only functions marked `io fn` can perform I/O. Here, `describe` handles both outcomes of parsing a number and `main` prints the result.
 

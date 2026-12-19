@@ -16,13 +16,47 @@ tlang run examples/quantity.tl
 tlang build examples/quantity.tl -o build/quantity
 ```
 
-**Check** parses and type-checks a file in memory. Omit `--json` for human-readable errors. JSON diagnostics include a stable code, severity, file, span and any suggested edits. Lines and columns start at one. The end position is exclusive.
+**Check** parses and type-checks a file or directory in memory. Omit `--json` for human-readable errors. JSON diagnostics include a stable code, severity, file, span and any suggested edits. Lines and columns start at one. The end position is exclusive.
 
 **Run** builds in a temporary directory and starts a separate JVM. The entry point is a parameterless `main()` returning `Unit`. It can be private or public. Arguments after `--` reach the Java launcher, but tlang has no API to read them yet.
 
 **Build** writes Java 21 classes to the output directory, which defaults to `build/tlang`. Generated Java files live under `sources/`. Each adjacent `.java.map.tsv` file maps generated statements to source spans. Stack traces still display Java locations.
 
 The CLI exits with 0 for success, 1 for compilation or I/O errors and 2 for invalid arguments. A launched program can also return its own exit code.
+
+## Multi-module projects
+
+Pass the source root to check, build or run all `.tl` files below it. Module names must match paths relative to that root. For example, `src/app/pricing.tl` declares `module app.pricing`.
+
+Save this module as `src/app/pricing.tl`.
+
+```tlang
+module app.pricing
+
+let rate: Int = 20
+pub fn tax(amount: Int) -> Int { amount * rate / 100 }
+```
+
+Save the entry point as `src/app/main.tl`.
+
+```tlang
+module app.main
+
+import app.pricing
+import std.io
+
+io fn main() {
+  io.println("Tax: ${pricing.tax(150)}")
+}
+```
+
+```sh
+tlang check --json src
+tlang build src -o build/app
+tlang run src
+```
+
+This prints `Tax: 30`. A directory build can contain several entry points. Running a directory requires exactly one parameterless `main()` returning `Unit`. Passing a single file skips directory discovery, so imports from other source files require the directory form.
 
 ## Calling tlang from Java
 
