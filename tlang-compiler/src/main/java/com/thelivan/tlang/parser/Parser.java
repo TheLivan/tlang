@@ -60,6 +60,9 @@ public final class Parser {
 
   private Result parseInput() {
     Expression expression = parseExpression();
+    if (current.kind() == TokenKind.NL) {
+      advance();
+    }
     if (current.kind() != TokenKind.EOF) {
       if (current.kind() != TokenKind.ERROR && !(expression instanceof ErrorExpression)) {
         expected("EOF");

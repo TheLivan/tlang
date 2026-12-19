@@ -78,7 +78,8 @@ class TokenTest {
     assertEquals(ErrorCode.E003_SEMICOLON_FORBIDDEN, error.code());
     var span = new Span(1, 2, 1, 3);
     assertEquals(span, error.span());
-    assertEquals(List.of(new TextEdit(span, "")),
+    assertEquals(
+        List.of(new TextEdit(span, "")),
         error.suggestedFixes().stream().map(fix -> fix.edit()).toList());
   }
 }
