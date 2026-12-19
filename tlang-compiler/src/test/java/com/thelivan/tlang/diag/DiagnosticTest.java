@@ -15,8 +15,8 @@ class DiagnosticTest {
   @ParameterizedTest
   @CsvSource({"0,1,1,1", "1,0,1,1", "1,1,0,1", "1,1,2,0", "2,1,1,5", "2,5,2,4"})
   void rejectsInvalidRanges(int startLine, int startCol, int endLine, int endCol) {
-    assertThrows(IllegalArgumentException.class,
-        () -> new Span(startLine, startCol, endLine, endCol));
+    assertThrows(
+        IllegalArgumentException.class, () -> new Span(startLine, startCol, endLine, endCol));
   }
 
   @Test
@@ -32,8 +32,17 @@ class DiagnosticTest {
     var fix = new SuggestedFix("Remove semicolon", new TextEdit(span, ""));
     var candidates = new ArrayList<>(List.of("foo"));
     var fixes = new ArrayList<>(List.of(fix));
-    var diagnostic = new Diagnostic(ErrorCode.E003_SEMICOLON_FORBIDDEN, Severity.ERROR,
-        "test.tl", span, "Semicolons are forbidden", "", ";", candidates, fixes);
+    var diagnostic =
+        new Diagnostic(
+            ErrorCode.E003_SEMICOLON_FORBIDDEN,
+            Severity.ERROR,
+            "test.tl",
+            span,
+            "Semicolons are forbidden",
+            "",
+            ";",
+            candidates,
+            fixes);
 
     candidates.clear();
     fixes.clear();
@@ -47,14 +56,32 @@ class DiagnosticTest {
   void bagDistinguishesErrorsFromWarningsAndPreservesEarlierSnapshots() {
     var bag = new DiagnosticBag();
     var span = new Span(1, 1, 1, 2);
-    var warning = new Diagnostic(ErrorCode.E004_SYNTAX_ERROR, Severity.WARNING, "test.tl",
-        span, "Warning", "", "", List.of(), List.of());
+    var warning =
+        new Diagnostic(
+            ErrorCode.E004_SYNTAX_ERROR,
+            Severity.WARNING,
+            "test.tl",
+            span,
+            "Warning",
+            "",
+            "",
+            List.of(),
+            List.of());
     bag.add(warning);
     assertFalse(bag.hasErrors());
     var snapshot = bag.diagnostics();
 
-    var error = new Diagnostic(ErrorCode.E001_UNEXPECTED_CHAR, Severity.ERROR, "test.tl",
-        span, "Unexpected character '@'", "", "@", List.of(), List.of());
+    var error =
+        new Diagnostic(
+            ErrorCode.E001_UNEXPECTED_CHAR,
+            Severity.ERROR,
+            "test.tl",
+            span,
+            "Unexpected character '@'",
+            "",
+            "@",
+            List.of(),
+            List.of());
     bag.add(error);
     assertTrue(bag.hasErrors());
     assertEquals(List.of(warning), snapshot);
