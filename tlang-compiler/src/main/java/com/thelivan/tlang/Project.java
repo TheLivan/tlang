@@ -34,8 +34,7 @@ final class Project {
     return analyze(root, false).diagnostics();
   }
 
-  static Tlang.BuildResult build(Path root, Path output, boolean failOnMultipleMains)
-      throws IOException {
+  static Tlang.BuildResult build(Path root, Path output, Tlang.Mode mode) throws IOException {
     var analysis = analyze(root, true);
     if (!analysis.diagnostics().isEmpty()) {
       return new Tlang.BuildResult(analysis.diagnostics(), Optional.empty());
@@ -44,9 +43,10 @@ final class Project {
         analysis.modules().stream()
             .map(
                 module ->
-                    new JavaEmitter(module.checked(), module.symbols()).emit(module.file().ast()))
+                    new JavaEmitter(module.checked(), module.symbols())
+                        .emit(module.file().ast(), mode))
             .toList();
-    return Tlang.compileModules(generated, output, failOnMultipleMains);
+    return Tlang.compileModules(generated, output, mode == Tlang.Mode.RUN);
   }
 
   private static Analysis analyze(Path root, boolean build) throws IOException {

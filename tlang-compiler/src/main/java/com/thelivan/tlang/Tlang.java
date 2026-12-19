@@ -41,18 +41,30 @@ public final class Tlang {
     return check(path.toString(), Files.readString(path, StandardCharsets.UTF_8));
   }
 
+  enum Mode {
+    BUILD,
+    RUN,
+    TEST
+  }
+
   public static List<Diagnostic> build(Path path, Path output) throws IOException {
-    if (Files.isDirectory(path)) {
-      return Project.build(path, output, false).diagnostics();
-    }
-    return build(path.toString(), Files.readString(path, StandardCharsets.UTF_8), output);
+    return build(path, output, Mode.BUILD).diagnostics();
+  }
+
+  public static List<Diagnostic> buildTests(Path path, Path output) throws IOException {
+    return build(path, output, Mode.TEST).diagnostics();
   }
 
   public static BuildResult buildPath(Path path, Path output) throws IOException {
+    return build(path, output, Mode.RUN);
+  }
+
+  private static BuildResult build(Path path, Path output, Mode mode) throws IOException {
     if (Files.isDirectory(path)) {
-      return Project.build(path, output, true);
+      return Project.build(path, output, mode);
     }
-    return buildModule(path.toString(), Files.readString(path, StandardCharsets.UTF_8), output);
+    return compileModule(
+        path.toString(), Files.readString(path, StandardCharsets.UTF_8), output, mode);
   }
 
   public record BuildResult(List<Diagnostic> diagnostics, Optional<String> mainClass) {
@@ -63,11 +75,17 @@ public final class Tlang {
 
   public static BuildResult buildModule(String file, String source, Path output)
       throws IOException {
+    return compileModule(file, source, output, Mode.BUILD);
+  }
+
+  private static BuildResult compileModule(String file, String source, Path output, Mode mode)
+      throws IOException {
     var checked = analyze(file, source, true);
     if (!checked.diagnostics().isEmpty()) {
       return new BuildResult(checked.diagnostics(), Optional.empty());
     }
-    var generated = new JavaEmitter(checked.checked(), checked.symbols()).emit(checked.module());
+    var generated =
+        new JavaEmitter(checked.checked(), checked.symbols()).emit(checked.module(), mode);
     return compileModules(List.of(generated), output, false);
   }
 

@@ -39,7 +39,7 @@ final class Symbols {
           "Int", 0, "Str", 0, "Unit", 0, "Float", 0, "Bool", 0, "Option", 1, "Result", 2, "List", 1,
           "Map", 2, "Set", 1);
 
-  private final Problems problems;
+  final Problems problems;
   private final SourceModule source;
   private final List<TypeRef> pendingKeys = new ArrayList<>();
   final String module;

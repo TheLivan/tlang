@@ -23,6 +23,7 @@ import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 import static com.thelivan.tlang.diag.ErrorCode.E304_ASSIGN_TO_IMMUTABLE;
 
+import com.thelivan.tlang.ast.Assertion;
 import com.thelivan.tlang.ast.Assign;
 import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.BinaryOp;
@@ -51,6 +52,7 @@ import com.thelivan.tlang.ast.Propagate;
 import com.thelivan.tlang.ast.RecordLiteral;
 import com.thelivan.tlang.ast.Return;
 import com.thelivan.tlang.ast.SourceModule;
+import com.thelivan.tlang.ast.TestDecl;
 import com.thelivan.tlang.ast.Unary;
 import com.thelivan.tlang.ast.UnaryOp;
 import com.thelivan.tlang.ast.Update;
@@ -83,8 +85,8 @@ final class Checker {
   private final Map<String, Type> locals = new LinkedHashMap<>();
   private final Set<String> mutable = new HashSet<>();
   private final Map<String, Token> unused = new LinkedHashMap<>();
-  private Function function;
-  private Declaration.Const constant;
+  private Declaration current;
+  private TestDecl test;
   private int depth;
 
   Checker(Symbols symbols, Problems problems, boolean build) {
@@ -96,31 +98,40 @@ final class Checker {
 
   Checked check(SourceModule module) {
     for (Declaration decl : module.declarations()) {
+      current = decl;
       if (decl instanceof Function f) {
-        function = f;
-        constant = null;
-        locals.clear();
-        mutable.clear();
-        unused.clear();
         for (Parameter p : f.parameters()) {
           bind(p.name(), symbols.type(p.type()), false);
         }
         check(f.body(), symbols.type(f.result()));
-        unused.values().forEach(this::unusedBinding);
       } else if (decl instanceof Declaration.Const c) {
-        function = null;
-        constant = c;
-        locals.clear();
-        mutable.clear();
-        unused.clear();
         check(c.value(), symbols.type(c.type()));
-        unused.values().forEach(this::unusedBinding);
       }
+      clearBindings();
     }
-    function = null;
-    constant = null;
+    current = null;
+    var names = new HashSet<String>();
+    for (TestDecl item : module.tests()) {
+      test = item;
+      if (!names.add(item.name().stringValue())) {
+        problems.error(
+            E104_DUPLICATE_DECLARATION,
+            item.name().span(),
+            "Duplicate test " + item.name().value());
+      }
+      check(item.body(), UNIT);
+      clearBindings();
+    }
+    test = null;
     symbols.checkUnusedImports();
     return new Checked(types, targets, constants.sorted(symbols.declarations, problems));
+  }
+
+  private void clearBindings() {
+    unused.values().forEach(this::unusedBinding);
+    unused.clear();
+    locals.clear();
+    mutable.clear();
   }
 
   private void bind(Token token, Type type, boolean isMutable) {
@@ -202,14 +213,19 @@ final class Checker {
             check(loop.body(), UNIT);
             yield UNIT;
           }
+          case Assertion assertion -> {
+            Type condition = check(assertion.condition(), BOOL);
+            assertion.message().ifPresent(message -> check(message, STR));
+            yield condition.equals(NEVER) ? NEVER : UNIT;
+          }
           case Return ret -> {
-            if (function == null) {
+            if (current instanceof Declaration.Const) {
               problems.error(
                   E004_SYNTAX_ERROR, ret.span(), "Cannot return from a constant initializer");
               ret.value().ifPresent(value -> check(value, UNKNOWN));
               yield NEVER;
             }
-            Type result = symbols.type(function.result());
+            Type result = current instanceof Function f ? symbols.type(f.result()) : UNIT;
             if (ret.value().isPresent()) {
               check(ret.value().get(), result);
             } else {
@@ -239,8 +255,8 @@ final class Checker {
             }
             ConstRef ref = constant(name);
             if (ref != null) {
-              if (ref.module().equals(symbols.module)) {
-                constants.reference(function == null ? constant : function, name);
+              if (current != null && ref.module().equals(symbols.module)) {
+                constants.reference(current, name);
               }
               targets.put(n, new Checked.Target.Const(ref.module(), name));
               yield ref.owner().type(ref.declaration().type());
@@ -453,8 +469,8 @@ final class Checker {
       effect(span, displayName);
     }
     arguments(span, args, owner.types(f.parameters()));
-    if (owner.module.equals(symbols.module)) {
-      constants.reference(function == null ? constant : function, f.name().value());
+    if (current != null && owner.module.equals(symbols.module)) {
+      constants.reference(current, f.name().value());
     }
     targets.put(expr, new Checked.Target.Function(owner.module, f.name().value()));
     return owner.type(f.result());
@@ -568,18 +584,29 @@ final class Checker {
   }
 
   private void effect(Span span, String name) {
-    if (function == null) {
+    if (test != null) {
+      if (!test.io()) {
+        Span start = test.span();
+        problems.report(
+            E301_IMPURE_CALL,
+            span,
+            "Pure test " + test.name().value() + " cannot call io function '" + name + "'",
+            "pure fn",
+            "io fn",
+            List.of(),
+            new SuggestedFix(
+                "Mark the test as 'io test'",
+                new TextEdit(
+                    new Span(
+                        start.startLine(), start.startCol(), start.startLine(), start.startCol()),
+                    "io ")));
+      }
+    } else if (current instanceof Declaration.Const constant) {
       problems.error(
           E301_IMPURE_CALL,
           span,
-          "Constant '"
-              + (constant == null ? "" : constant.name().value())
-              + "' cannot call io function '"
-              + name
-              + "'");
-      return;
-    }
-    if (!function.io()) {
+          "Constant '" + constant.name().value() + "' cannot call io function '" + name + "'");
+    } else if (current instanceof Function function && !function.io()) {
       problems.report(
           E301_IMPURE_CALL,
           span,
@@ -845,7 +872,7 @@ final class Checker {
 
   private Type propagate(Propagate p) {
     Type operand = check(p.operand(), UNKNOWN);
-    Type result = function == null ? UNIT : symbols.type(function.result());
+    Type result = current instanceof Function f ? symbols.type(f.result()) : UNIT;
     if (operand.equals(UNKNOWN)) {
       return UNKNOWN;
     }

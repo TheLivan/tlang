@@ -1,5 +1,6 @@
 package com.thelivan.tlang;
 
+import com.thelivan.tlang.ast.Assertion;
 import com.thelivan.tlang.ast.Assign;
 import com.thelivan.tlang.ast.Binary;
 import com.thelivan.tlang.ast.BinaryOp;
@@ -71,7 +72,7 @@ final class JavaEmitter {
     this.symbols = symbols;
   }
 
-  Output emit(SourceModule module) {
+  Output emit(SourceModule module, Tlang.Mode mode) {
     currentModule = module.name();
     String name = qualified(module.name());
     int dot = name.lastIndexOf('.');
@@ -79,6 +80,9 @@ final class JavaEmitter {
       line("package " + name.substring(0, dot) + ";");
     }
     String simple = name.substring(dot + 1);
+    if (mode == Tlang.Mode.TEST) {
+      line("@tlang.runtime.TestModule(file = " + quote(symbols.problems.file()) + ")");
+    }
     line("public final class " + simple + " {");
     indent++;
     line("private " + simple + "() {}");
@@ -133,6 +137,26 @@ final class JavaEmitter {
       emitReturn(c.span(), expression(c.value()));
       indent--;
       line("}");
+    }
+    if (mode == Tlang.Mode.TEST) {
+      for (var test : module.tests()) {
+        line("");
+        line(
+            "@tlang.runtime.TestModule.Case(name = "
+                + quote(module.name() + "::" + test.name().stringValue())
+                + ", line = "
+                + test.span().startLine()
+                + ", io = "
+                + test.io()
+                + ")");
+        line(
+            test.span(),
+            "public static tlang.runtime.Unit $test$" + test.span().startLine() + "() {");
+        indent++;
+        emitReturn(test.body().span(), block(test.body()));
+        indent--;
+        line("}");
+      }
     }
     boolean runnable =
         module.declarations().stream()
@@ -294,30 +318,13 @@ final class JavaEmitter {
     return new Emitted(name);
   }
 
-  // Java shares the supported escapes except for \$, which is specific to interpolation.
-  private static String stringLiteral(String text) {
-    var result = new StringBuilder();
-    for (int i = 0; i < text.length(); i++) {
-      char c = text.charAt(i);
-      if (c == '\\') {
-        i++;
-        c = text.charAt(i);
-        if (c != '$') {
-          result.append('\\');
-        }
-      }
-      result.append(c);
-    }
-    return result.toString();
-  }
-
   private Emitted expression(Expression expr) {
     return switch (expr) {
       case Literal l ->
           new Emitted(
               switch (l.token().kind()) {
                 case INT -> Long.parseLong(l.token().value().replace("_", "")) + "L";
-                case STRING -> stringLiteral(l.token().value());
+                case STRING -> quote(l.token().stringValue());
                 default -> l.token().value();
               });
       case ListLiteral list -> {
@@ -331,8 +338,7 @@ final class JavaEmitter {
         var parts = new StringJoiner(" + ");
         for (var part : string.parts()) {
           switch (part) {
-            case InterpolatedString.Text text ->
-                parts.add("\"" + stringLiteral(text.token().value()) + "\"");
+            case InterpolatedString.Text text -> parts.add(quote(text.token().stringValue()));
             case InterpolatedString.Embedded embedded -> {
               Emitted value = expression(embedded.expression());
               if (value.diverged()) {
@@ -433,6 +439,7 @@ final class JavaEmitter {
         line("}");
         yield condition.diverged() ? DIVERGED : UNIT;
       }
+      case Assertion assertion -> assertion(assertion);
       case Return ret -> {
         emitReturn(ret.span(), ret.value().map(this::expression).orElse(UNIT));
         yield DIVERGED;
@@ -716,7 +723,10 @@ final class JavaEmitter {
     if (rhs.diverged()) {
       return DIVERGED;
     }
-    String right = rhs.value();
+    return operation(b, left, rhs.value());
+  }
+
+  private Emitted operation(Binary b, String left, String right) {
     String args = "(" + left + ", " + right + ")";
     boolean exact = checked.type(b.left()).equals(Type.INT);
     return store(
@@ -735,6 +745,82 @@ final class JavaEmitter {
           case GREATER_EQUAL -> left + " >= " + right;
           case AND, OR -> throw new IllegalStateException("Short-circuit operator");
         });
+  }
+
+  private static String quote(String text) {
+    return "\""
+        + text.replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        + "\"";
+  }
+
+  private static String comparison(BinaryOp op) {
+    return switch (op) {
+      case EQUAL -> "==";
+      case NOT_EQUAL -> "!=";
+      case LESS -> "<";
+      case LESS_EQUAL -> "<=";
+      case GREATER -> ">";
+      case GREATER_EQUAL -> ">=";
+      default -> "";
+    };
+  }
+
+  private Emitted assertion(Assertion assertion) {
+    Expression expr = assertion.condition();
+    while (expr instanceof Paren paren) {
+      expr = paren.expression();
+    }
+    Emitted condition;
+    String call;
+    if (expr instanceof Binary b && !comparison(b.operation()).isEmpty()) {
+      Emitted left = expression(b.left());
+      if (left.diverged()) {
+        return DIVERGED;
+      }
+      Emitted right = expression(b.right());
+      if (right.diverged()) {
+        return DIVERGED;
+      }
+      condition = operation(b, left.value(), right.value());
+      call =
+          "assertComparison(false, "
+              + left.value()
+              + ", "
+              + right.value()
+              + ", "
+              + quote(comparison(b.operation()))
+              + ", ";
+    } else {
+      condition = expression(expr);
+      if (condition.diverged()) {
+        return DIVERGED;
+      }
+      call = "assertTrue(false, ";
+    }
+    line(assertion.span(), "if (!(" + condition.value() + ")) {");
+    indent++;
+    Emitted message = assertion.message().map(this::expression).orElse(new Emitted("\"\""));
+    if (!message.diverged()) {
+      line(
+          assertion.span(),
+          "tlang.runtime.PowerAssert."
+              + call
+              + quote(symbols.problems.file())
+              + ", "
+              + assertion.span().startLine()
+              + ", "
+              + quote(symbols.problems.text(assertion.condition().span()))
+              + ", "
+              + message.value()
+              + ");");
+    }
+    indent--;
+    line("}");
+    return UNIT;
   }
 
   private void line(Span span, String text) {
