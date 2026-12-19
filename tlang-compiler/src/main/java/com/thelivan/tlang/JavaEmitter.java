@@ -1,0 +1,444 @@
+package com.thelivan.tlang;
+
+import com.thelivan.tlang.ast.Binary;
+import com.thelivan.tlang.ast.BinaryOp;
+import com.thelivan.tlang.ast.Binding;
+import com.thelivan.tlang.ast.Block;
+import com.thelivan.tlang.ast.Call;
+import com.thelivan.tlang.ast.Conditional;
+import com.thelivan.tlang.ast.Declaration;
+import com.thelivan.tlang.ast.Declaration.Function;
+import com.thelivan.tlang.ast.Declaration.Struct;
+import com.thelivan.tlang.ast.Declaration.Sum;
+import com.thelivan.tlang.ast.Expression;
+import com.thelivan.tlang.ast.FieldInit;
+import com.thelivan.tlang.ast.Literal;
+import com.thelivan.tlang.ast.Match;
+import com.thelivan.tlang.ast.Member;
+import com.thelivan.tlang.ast.Name;
+import com.thelivan.tlang.ast.Parameter;
+import com.thelivan.tlang.ast.Paren;
+import com.thelivan.tlang.ast.Propagate;
+import com.thelivan.tlang.ast.RecordLiteral;
+import com.thelivan.tlang.ast.SourceModule;
+import com.thelivan.tlang.ast.Unary;
+import com.thelivan.tlang.ast.UnaryOp;
+import com.thelivan.tlang.ast.Variant;
+import com.thelivan.tlang.diag.Span;
+import com.thelivan.tlang.lexer.Token;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import javax.lang.model.SourceVersion;
+
+/** Lowers checked expressions in evaluation order so ? can return from the enclosing method. */
+final class JavaEmitter {
+  record Output(String className, String source, String lineMap, boolean runnable) {}
+
+  private final Map<Expression, Type> types;
+  private final Symbols symbols;
+  private final StringBuilder code = new StringBuilder();
+  private final StringBuilder lines =
+      new StringBuilder("javaLine\tjavaCol\tstartLine\tstartCol\tendLine\tendCol\n");
+  private int indent;
+  private int lineNumber;
+  private int nextLocal;
+
+  JavaEmitter(Symbols symbols, Map<Expression, Type> types) {
+    this.symbols = symbols;
+    this.types = types;
+  }
+
+  Output emit(SourceModule module) {
+    String name =
+        Arrays.stream(module.name().split("\\."))
+            .map(JavaEmitter::identifier)
+            .collect(Collectors.joining("."));
+    int dot = name.lastIndexOf('.');
+    if (dot >= 0) {
+      line("package " + name.substring(0, dot) + ";");
+    }
+    String simple = name.substring(dot + 1);
+    line("public final class " + simple + " {");
+    indent++;
+    line("private " + simple + "() {}");
+    for (Declaration decl : module.declarations()) {
+      line("");
+      String access = decl.exported() ? "public " : "private ";
+      switch (decl) {
+        case Struct s -> record(access, s.name(), s.fields(), "");
+        case Sum s -> {
+          String sum = s.name().value();
+          line(s.name().span(), access + "sealed interface " + sum + " {");
+          indent++;
+          for (Variant v : s.variants()) {
+            record("public ", v.name(), v.fields(), " implements " + sum);
+          }
+          indent--;
+          line("}");
+        }
+        case Function f -> {
+          line(
+              f.name().span(),
+              access
+                  + "static "
+                  + java(Type.from(f.result()))
+                  + " "
+                  + id(f.name())
+                  + "("
+                  + parameters(f.parameters())
+                  + ") {");
+          indent++;
+          for (Parameter param : f.parameters()) {
+            guard(param);
+          }
+          String result = block(f.body());
+          line(f.body().span(), "return " + result + ";");
+          indent--;
+          line("}");
+        }
+      }
+    }
+    boolean runnable =
+        symbols.declarations.get("main") instanceof Function main
+            && main.parameters().isEmpty()
+            && Type.from(main.result()).equals(Type.UNIT);
+    if (runnable) {
+      line("");
+      line("public static void main(java.lang.String[] args) { main(); }");
+    }
+    indent--;
+    line("}");
+    return new Output(name, code.toString(), lines.toString(), runnable);
+  }
+
+  private void record(String access, Token name, List<Parameter> fields, String suffix) {
+    String signature = access + "record " + id(name) + "(" + parameters(fields) + ")" + suffix;
+    if (fields.stream().noneMatch(p -> reference(Type.from(p.type())))) {
+      line(name.span(), signature + " {}");
+      return;
+    }
+    line(name.span(), signature + " {");
+    indent++;
+    line(access + id(name) + " {");
+    indent++;
+    fields.forEach(this::guard);
+    indent--;
+    line("}");
+    indent--;
+    line("}");
+  }
+
+  private void guard(Parameter param) {
+    if (reference(Type.from(param.type()))) {
+      line(param.name().span(), "java.util.Objects.requireNonNull(" + id(param.name()) + ");");
+    }
+  }
+
+  private static boolean reference(Type t) {
+    return !t.equals(Type.INT) && !t.equals(Type.FLOAT) && !t.equals(Type.BOOL);
+  }
+
+  private static String parameters(List<Parameter> params) {
+    return params.stream()
+        .map(p -> java(Type.from(p.type())) + " " + id(p.name()))
+        .collect(Collectors.joining(", "));
+  }
+
+  private static String identifier(String name) {
+    return SourceVersion.isKeyword(name, SourceVersion.RELEASE_21)
+            || switch (name) {
+              case "java",
+                  "tlang",
+                  "yield",
+                  "sealed",
+                  "permits",
+                  "wait",
+                  "notify",
+                  "notifyAll",
+                  "toString",
+                  "hashCode",
+                  "getClass",
+                  "clone",
+                  "finalize" ->
+                  true;
+              default -> false;
+            }
+        ? name + "$"
+        : name;
+  }
+
+  private static String id(Token token) {
+    return identifier(token.value());
+  }
+
+  private static String java(Type type) {
+    return switch (type.name()) {
+      case "Int" -> "long";
+      case "Float" -> "double";
+      case "Bool" -> "boolean";
+      case "Str" -> "java.lang.String";
+      case "Result", "Option", "Unit" -> "tlang.runtime." + type.name() + generics(type);
+      default -> type.name();
+    };
+  }
+
+  private static String generics(Type type) {
+    if (type.arguments().isEmpty()) {
+      return "";
+    }
+    return type.arguments().stream()
+        .map(
+            t ->
+                switch (t.name()) {
+                  case "Int" -> "java.lang.Long";
+                  case "Float" -> "java.lang.Double";
+                  case "Bool" -> "java.lang.Boolean";
+                  default -> java(t);
+                })
+        .collect(Collectors.joining(", ", "<", ">"));
+  }
+
+  private static String variant(Type type, String name) {
+    return type.arguments().isEmpty()
+        ? name
+        : "tlang.runtime." + type.name() + "." + name + generics(type);
+  }
+
+  private String local() {
+    nextLocal++;
+    return "$" + nextLocal;
+  }
+
+  private String store(Expression expr, String value) {
+    String name = local();
+    line(expr.span(), java(types.get(expr)) + " " + name + " = " + value + ";");
+    return name;
+  }
+
+  // Java shares the supported escapes except for \$, which is specific to interpolation.
+  private static String stringLiteral(String text) {
+    var result = new StringBuilder();
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (c == '\\') {
+        i++;
+        c = text.charAt(i);
+        if (c != '$') {
+          result.append('\\');
+        }
+      }
+      result.append(c);
+    }
+    return result.toString();
+  }
+
+  private String expression(Expression expr) {
+    return switch (expr) {
+      case Literal l ->
+          switch (l.token().kind()) {
+            case INT -> Long.parseLong(l.token().value().replace("_", "")) + "L";
+            case STRING -> stringLiteral(l.token().value());
+            default -> l.token().value();
+          };
+      case Name n when n.identifier().value().equals("None") -> construct(expr, "None", "");
+      case Name n -> id(n.identifier());
+      case Member m
+          when m.target() instanceof Name n
+              && symbols.declarations.get(n.identifier().value()) instanceof Sum ->
+          construct(m, Symbols.path(m), "");
+      case Member m -> store(m, expression(m.target()) + "." + id(m.name()) + "()");
+      case Paren p -> expression(p.expression());
+      case Block b -> {
+        String result = local();
+        line(b.span(), java(types.get(b)) + " " + result + ";");
+        line("{");
+        assign(result, b);
+        line("}");
+        yield result;
+      }
+      case Binding b -> {
+        String value = expression(b.value());
+        if (!b.name().value().equals("_")) {
+          line(b.span(), java(types.get(b.value())) + " " + id(b.name()) + " = " + value + ";");
+        }
+        yield "tlang.runtime.Unit.INSTANCE";
+      }
+      case Conditional c -> {
+        String result = local();
+        line(c.span(), java(types.get(c)) + " " + result + ";");
+        line(c.condition().span(), "if (" + expression(c.condition()) + ") {");
+        assign(result, c.thenBranch());
+        line("} else {");
+        assign(result, c.elseBranch());
+        line("}");
+        yield result;
+      }
+      case Match m -> match(m);
+      case Propagate p -> propagate(p);
+      case Call c -> {
+        String name = Symbols.path(c.callee());
+        String args =
+            c.arguments().stream().map(this::expression).collect(Collectors.joining(", "));
+        if (name.equals("io.println")) {
+          line(c.span(), "java.lang.System.out.println(" + args + ");");
+          yield "tlang.runtime.Unit.INSTANCE";
+        }
+        if (symbols.declarations.get(name) instanceof Function) {
+          yield store(c, identifier(name) + "(" + args + ")");
+        }
+        yield construct(c, name, args);
+      }
+      case RecordLiteral r -> {
+        Map<String, String> values = new HashMap<>();
+        for (FieldInit field : r.fields()) {
+          values.put(field.name().value(), expression(field.value()));
+        }
+        Struct s = (Struct) symbols.declarations.get(types.get(r).name());
+        String args =
+            s.fields().stream()
+                .map(p -> values.get(p.name().value()))
+                .collect(Collectors.joining(", "));
+        yield construct(r, s.name().value(), args);
+      }
+      case Unary u -> {
+        String operand = expression(u.expression());
+        yield store(
+            u,
+            types.get(u).equals(Type.INT)
+                ? "java.lang.Math.negateExact(" + operand + ")"
+                : (u.operation() == UnaryOp.NOT ? "!" : "-") + "(" + operand + ")");
+      }
+      case Binary b -> binary(b);
+      default -> throw new IllegalStateException("Unchecked expression " + expr.getClass());
+    };
+  }
+
+  private String construct(Expression expr, String name, String args) {
+    return store(expr, "new " + variant(types.get(expr), name) + "(" + args + ")");
+  }
+
+  private String block(Block block) {
+    String value = "tlang.runtime.Unit.INSTANCE";
+    for (Expression item : block.items()) {
+      value = expression(item);
+    }
+    return value;
+  }
+
+  private void assign(String result, Expression body) {
+    indent++;
+    String value = body instanceof Block b ? block(b) : expression(body);
+    line(body.span(), result + " = " + value + ";");
+    indent--;
+  }
+
+  private String match(Match m) {
+    String result = local();
+    Type subject = types.get(m.subject());
+    line(m.span(), java(types.get(m)) + " " + result + ";");
+    line(m.span(), "switch (" + expression(m.subject()) + ") {");
+    indent++;
+    for (Match.Arm arm : m.arms()) {
+      String name = arm.variant().value();
+      String args =
+          arm.bindings().stream()
+              .map(t -> "var " + (t.value().equals("_") ? local() : id(t)))
+              .collect(Collectors.joining(", "));
+      String label =
+          name.equals("_") ? "default" : "case " + variant(subject, name) + "(" + args + ")";
+      line(arm.variant().span(), label + " -> {");
+      assign(result, arm.body());
+      line("}");
+    }
+    indent--;
+    line("}");
+    return result;
+  }
+
+  private String propagate(Propagate p) {
+    Type type = types.get(p.operand());
+    boolean option = type.name().equals("Option");
+    String operand = expression(p.operand());
+    String ok = local();
+    line(
+        p.span(),
+        "if (!("
+            + operand
+            + " instanceof "
+            + variant(type, option ? "Some" : "Ok")
+            + " "
+            + ok
+            + ")) {");
+    indent++;
+    String failure =
+        option
+            ? "new tlang.runtime.Option.None<>()"
+            : "new tlang.runtime.Result.Err<>((("
+                + variant(type, "Err")
+                + ") "
+                + operand
+                + ").error())";
+    line(p.span(), "return " + failure + ";");
+    indent--;
+    line("}");
+    return store(p, ok + ".value()");
+  }
+
+  private String binary(Binary b) {
+    String left = expression(b.left());
+    if (b.operation() == BinaryOp.AND || b.operation() == BinaryOp.OR) {
+      String result = store(b, left);
+      line(b.span(), "if (" + (b.operation() == BinaryOp.OR ? "!" : "") + result + ") {");
+      assign(result, b.right());
+      line("}");
+      return result;
+    }
+    String right = expression(b.right());
+    String args = "(" + left + ", " + right + ")";
+    boolean exact = types.get(b.left()).equals(Type.INT);
+    return store(
+        b,
+        switch (b.operation()) {
+          case ADD -> exact ? "java.lang.Math.addExact" + args : left + " + " + right;
+          case SUBTRACT -> exact ? "java.lang.Math.subtractExact" + args : left + " - " + right;
+          case MULTIPLY -> exact ? "java.lang.Math.multiplyExact" + args : left + " * " + right;
+          case DIVIDE -> left + " / " + right;
+          case REMAINDER -> left + " % " + right;
+          case EQUAL -> "java.util.Objects.equals" + args;
+          case NOT_EQUAL -> "!java.util.Objects.equals" + args;
+          case LESS -> left + " < " + right;
+          case LESS_EQUAL -> left + " <= " + right;
+          case GREATER -> left + " > " + right;
+          case GREATER_EQUAL -> left + " >= " + right;
+          case AND, OR -> throw new IllegalStateException("Short-circuit operator");
+        });
+  }
+
+  private void line(Span span, String text) {
+    lines
+        .append(lineNumber + 1)
+        .append('\t')
+        .append(indent * 2 + 1)
+        .append('\t')
+        .append(span.startLine())
+        .append('\t')
+        .append(span.startCol())
+        .append('\t')
+        .append(span.endLine())
+        .append('\t')
+        .append(span.endCol())
+        .append('\n');
+    line(text);
+  }
+
+  private void line(String text) {
+    if (!text.isEmpty()) {
+      code.append("  ".repeat(indent));
+    }
+    code.append(text).append('\n');
+    lineNumber++;
+  }
+}
