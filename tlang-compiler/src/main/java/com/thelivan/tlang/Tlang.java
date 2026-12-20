@@ -1,9 +1,6 @@
 package com.thelivan.tlang;
 
-import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.diag.Diagnostic;
-import com.thelivan.tlang.diag.DiagnosticBag;
-import com.thelivan.tlang.parser.Parser;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
@@ -27,7 +24,7 @@ public final class Tlang {
   private Tlang() {}
 
   public static List<Diagnostic> check(String file, String source) {
-    return analyze(file, source, false).diagnostics();
+    return Project.analyze(file, source, false).diagnostics();
   }
 
   public static List<Diagnostic> build(String file, String source, Path output) throws IOException {
@@ -35,10 +32,7 @@ public final class Tlang {
   }
 
   public static List<Diagnostic> check(Path path) throws IOException {
-    if (Files.isDirectory(path)) {
-      return Project.check(path);
-    }
-    return check(path.toString(), Files.readString(path, StandardCharsets.UTF_8));
+    return Project.inspect(path).diagnostics();
   }
 
   enum Mode {
@@ -80,12 +74,12 @@ public final class Tlang {
 
   private static BuildResult compileModule(String file, String source, Path output, Mode mode)
       throws IOException {
-    var checked = analyze(file, source, true);
-    if (!checked.diagnostics().isEmpty()) {
-      return new BuildResult(checked.diagnostics(), Optional.empty());
+    var checked = Project.analyze(file, source, true);
+    var diagnostics = checked.diagnostics();
+    if (!diagnostics.isEmpty()) {
+      return new BuildResult(diagnostics, Optional.empty());
     }
-    var generated =
-        new JavaEmitter(checked.checked(), checked.symbols()).emit(checked.module(), mode);
+    var generated = new JavaEmitter(checked.checked(), checked.symbols()).emit(checked.ast(), mode);
     return compileModules(List.of(generated), output, false);
   }
 
@@ -111,19 +105,6 @@ public final class Tlang {
     compile(javaFiles, output);
     return new BuildResult(
         List.of(), mains.size() == 1 ? Optional.of(mains.getFirst()) : Optional.empty());
-  }
-
-  private record Analysis(
-      SourceModule module, Symbols symbols, Checked checked, List<Diagnostic> diagnostics) {}
-
-  private static Analysis analyze(String file, String source, boolean build) {
-    var bag = new DiagnosticBag();
-    SourceModule module = Parser.parseModule(file, source, bag);
-    var problems = new Problems(file, source, bag);
-    var symbols = new Symbols(module, problems);
-    Checked checked =
-        bag.hasErrors() ? Checked.empty() : new Checker(symbols, problems, build).check(module);
-    return new Analysis(module, symbols, checked, bag.diagnostics());
   }
 
   private static void compile(List<Path> javaFiles, Path output) throws IOException {

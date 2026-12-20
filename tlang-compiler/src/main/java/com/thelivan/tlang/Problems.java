@@ -15,14 +15,32 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 
-record Problems(String file, String source, DiagnosticBag bag) {
+final class Problems {
+  private final String file;
+  private final String source;
+  private final DiagnosticBag bag;
+  private List<String> sourceLines;
+
+  Problems(String file, String source, DiagnosticBag bag) {
+    this.file = file;
+    this.source = source;
+    this.bag = bag;
+  }
+
+  String file() {
+    return file;
+  }
+
+  DiagnosticBag bag() {
+    return bag;
+  }
+
   String text(Span span) {
-    var lines =
-        source
-            .lines()
-            .skip(span.startLine() - 1L)
-            .limit(span.endLine() - span.startLine() + 1L)
-            .toList();
+    // An outline reads many spans from the same file. Index its lines only once.
+    if (sourceLines == null) {
+      sourceLines = source.lines().toList();
+    }
+    var lines = sourceLines.subList(span.startLine() - 1, span.endLine());
     int start = lines.getFirst().offsetByCodePoints(0, span.startCol() - 1);
     int end = lines.getLast().offsetByCodePoints(0, span.endCol() - 1);
     String text = String.join("\n", lines);
@@ -55,15 +73,17 @@ record Problems(String file, String source, DiagnosticBag bag) {
   }
 
   Type unknown(Token token, Collection<String> names) {
-    String value = token.value();
+    return unknown(token.value(), token.span(), names);
+  }
+
+  Type unknown(String value, Span span, Collection<String> names) {
     var candidates =
         names.stream()
             .filter(n -> distance(n, value) <= 2)
             .sorted(Comparator.comparingInt((String n) -> distance(n, value)).thenComparing(n -> n))
             .limit(3)
             .toList();
-    report(
-        E101_UNKNOWN_SYMBOL, token.span(), "Unknown symbol '" + value + "'", "", value, candidates);
+    report(E101_UNKNOWN_SYMBOL, span, "Unknown symbol '" + value + "'", "", value, candidates);
     return Type.UNKNOWN;
   }
 

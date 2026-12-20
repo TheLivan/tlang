@@ -8,6 +8,7 @@ import com.thelivan.tlang.ast.ImportDecl;
 import com.thelivan.tlang.ast.SourceModule;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.DiagnosticBag;
+import com.thelivan.tlang.diag.Severity;
 import com.thelivan.tlang.parser.Parser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -24,14 +25,40 @@ import java.util.Optional;
 final class Project {
   private record UnitFile(String expected, SourceModule ast, Problems problems, boolean parseOk) {}
 
-  private record Module(UnitFile file, Symbols symbols, Checked checked) {}
+  record Module(SourceModule ast, Symbols symbols, Checked checked) {
+    List<Diagnostic> diagnostics() {
+      return source().bag().diagnostics();
+    }
 
-  private record Analysis(List<Diagnostic> diagnostics, List<Module> modules) {}
+    Problems source() {
+      return symbols.problems;
+    }
+  }
+
+  record Analysis(List<Diagnostic> diagnostics, List<Module> modules) {
+    boolean hasErrors() {
+      return diagnostics.stream().anyMatch(d -> d.severity() == Severity.ERROR);
+    }
+  }
 
   private Project() {}
 
-  static List<Diagnostic> check(Path root) throws IOException {
-    return analyze(root, false).diagnostics();
+  static Module analyze(String file, String source, boolean build) {
+    var bag = new DiagnosticBag();
+    SourceModule module = Parser.parseModule(file, source, bag);
+    var problems = new Problems(file, source, bag);
+    var symbols = new Symbols(module, problems);
+    Checked checked =
+        bag.hasErrors() ? Checked.empty() : new Checker(symbols, problems, build).check(module);
+    return new Module(module, symbols, checked);
+  }
+
+  static Analysis inspect(Path path) throws IOException {
+    if (Files.isDirectory(path)) {
+      return analyze(path, false);
+    }
+    var module = analyze(path.toString(), Files.readString(path), false);
+    return new Analysis(module.diagnostics(), List.of(module));
   }
 
   static Tlang.BuildResult build(Path root, Path output, Tlang.Mode mode) throws IOException {
@@ -43,8 +70,7 @@ final class Project {
         analysis.modules().stream()
             .map(
                 module ->
-                    new JavaEmitter(module.checked(), module.symbols())
-                        .emit(module.file().ast(), mode))
+                    new JavaEmitter(module.checked(), module.symbols()).emit(module.ast(), mode))
             .toList();
     return Tlang.compileModules(generated, output, mode == Tlang.Mode.RUN);
   }
@@ -113,7 +139,7 @@ final class Project {
     for (UnitFile file : parsed) {
       Symbols symbols = project.get(file.ast().name());
       Checked result = new Checker(symbols, file.problems(), build).check(file.ast());
-      checked.add(new Module(file, symbols, result));
+      checked.add(new Module(file.ast(), symbols, result));
     }
     return new Analysis(diagnostics(parsed), checked);
   }
