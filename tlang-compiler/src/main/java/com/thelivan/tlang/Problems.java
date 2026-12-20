@@ -11,15 +11,19 @@ import com.thelivan.tlang.diag.Severity;
 import com.thelivan.tlang.diag.Span;
 import com.thelivan.tlang.diag.SuggestedFix;
 import com.thelivan.tlang.lexer.Token;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 
 final class Problems {
+  private static final Pattern LINE_BREAK = Pattern.compile("\\r\\n?|\\n");
+
   private final String file;
   private final String source;
   private final DiagnosticBag bag;
-  private List<String> sourceLines;
+  private List<Integer> lineStarts;
 
   Problems(String file, String source, DiagnosticBag bag) {
     this.file = file;
@@ -35,16 +39,32 @@ final class Problems {
     return bag;
   }
 
-  String text(Span span) {
-    // An outline reads many spans from the same file. Index its lines only once.
-    if (sourceLines == null) {
-      sourceLines = source.lines().toList();
+  private int offset(int line, int column) {
+    // Keep original offsets even for CRLF and non-BMP characters.
+    if (lineStarts == null) {
+      lineStarts = new ArrayList<>();
+      lineStarts.add(0);
+      var breaks = LINE_BREAK.matcher(source);
+      while (breaks.find()) {
+        lineStarts.add(breaks.end());
+      }
     }
-    var lines = sourceLines.subList(span.startLine() - 1, span.endLine());
-    int start = lines.getFirst().offsetByCodePoints(0, span.startCol() - 1);
-    int end = lines.getLast().offsetByCodePoints(0, span.endCol() - 1);
-    String text = String.join("\n", lines);
-    return text.substring(start, text.length() - lines.getLast().length() + end);
+    return source.offsetByCodePoints(lineStarts.get(line - 1), column - 1);
+  }
+
+  String text(Span span) {
+    return source
+        .substring(offset(span.startLine(), span.startCol()), offset(span.endLine(), span.endCol()))
+        .replace("\r\n", "\n")
+        .replace('\r', '\n');
+  }
+
+  String replace(Span span, String text) {
+    var breaks = LINE_BREAK.matcher(source);
+    String newline = breaks.find() ? breaks.group() : "\n";
+    return source.substring(0, offset(span.startLine(), span.startCol()))
+        + text.replace("\n", newline)
+        + source.substring(offset(span.endLine(), span.endCol()));
   }
 
   void error(ErrorCode code, Span span, String message) {
