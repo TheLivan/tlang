@@ -24,6 +24,19 @@ tlang build examples/quantity.tl -o build/quantity
 
 The CLI exits with 0 for success, 1 for compilation or I/O errors and 2 for invalid arguments. A launched program can also return its own exit code.
 
+## Formatting source
+
+```sh
+tlang fmt --check examples/
+tlang fmt examples/quantity.tl
+```
+
+`fmt` formats one file or recursively visits `.tl` files in a directory. It uses two-space indentation, separates top-level declarations with a blank line and keeps comments, literal spelling and the file's line ending style. It preserves statement boundaries, including a bare `return` followed by an expression on the next line.
+
+Both modes print changed paths in sorted order and stay silent on clean input. Use `--check` in CI to list files that need formatting and exit with code 1 without writing them.
+
+Formatting only requires valid syntax. A syntax error anywhere in the input stops the run before any writes. Each changed file is replaced atomically. An I/O error during a directory update can leave earlier files formatted.
+
 ## Inspecting source
 
 Use `outline` to see the modules in a file or directory. It lists imports, record fields, enum variants, constant types, function signatures with contracts and test names. It includes private declarations and omits initializers and function and test bodies. `--compact` puts each declaration on one line. The compact view uses `|` to separate variants or lines within a contract.
@@ -133,7 +146,7 @@ The module `billing.pricing` becomes class `pricing` in package `billing`. Publi
 
 ## Native CLI
 
-The native executable runs `check`, `outline`, `slice`, `replace` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
+The native executable runs `check`, `fmt`, `outline`, `slice`, `replace` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
 
 ```sh
 ./gradlew :tlang-cli:nativeCompile
