@@ -41,6 +41,7 @@ bin/
 
 ### VS Code ###
 .vscode/
+*.vsix
 
 ### Mac OS ###
 .DS_Store
