@@ -12,6 +12,7 @@ public enum TokenKind {
   STRING_END,
   INTERPOLATION_START,
   INTERPOLATION_END,
+  COMMENT,
   NL,
   PLUS,
   MINUS,
@@ -64,6 +65,52 @@ public enum TokenKind {
   ASSERT,
   ERROR,
   EOF;
+
+  public boolean endsOperand() {
+    return switch (this) {
+      case INT,
+          FLOAT,
+          BOOL,
+          STRING,
+          STRING_END,
+          IDENT,
+          TYPE_IDENT,
+          RIGHT_PAREN,
+          RIGHT_BRACKET,
+          RIGHT_BRACE,
+          QUESTION ->
+          true;
+      default -> false;
+    };
+  }
+
+  public boolean continuesLine(boolean afterOperand) {
+    if (this == MINUS) {
+      return afterOperand;
+    }
+    return switch (this) {
+      case COLON,
+          DOT,
+          ARROW,
+          EQUAL,
+          WITH,
+          PLUS,
+          STAR,
+          SLASH,
+          PERCENT,
+          EQUAL_EQUAL,
+          BANG_EQUAL,
+          LESS,
+          LESS_EQUAL,
+          GREATER,
+          GREATER_EQUAL,
+          AND_AND,
+          OR_OR,
+          PIPE ->
+          true;
+      default -> false;
+    };
+  }
 
   static TokenKind word(String text) {
     return switch (text) {

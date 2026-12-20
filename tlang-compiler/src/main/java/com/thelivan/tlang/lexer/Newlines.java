@@ -43,9 +43,8 @@ final class Newlines {
   private Token emit(Token token) {
     TokenKind kind = token.kind();
     updateDelimiters(kind);
-    boolean binaryMinus = kind == TokenKind.MINUS && afterOperand;
-    suppressAfter = binaryMinus || suppressesAfter(kind);
-    afterOperand = endsOperand(kind);
+    suppressAfter = kind.continuesLine(afterOperand) || suppressesAfter(kind);
+    afterOperand = kind.endsOperand();
     return token;
   }
 
@@ -65,30 +64,7 @@ final class Newlines {
 
   private static boolean suppressesAfter(TokenKind kind) {
     return switch (kind) {
-      case LEFT_BRACE,
-          MAP_OPEN,
-          INTERPOLATION_START,
-          COMMA,
-          COLON,
-          DOT,
-          ARROW,
-          EQUAL,
-          WITH,
-          PLUS,
-          STAR,
-          SLASH,
-          PERCENT,
-          EQUAL_EQUAL,
-          BANG_EQUAL,
-          LESS,
-          LESS_EQUAL,
-          GREATER,
-          GREATER_EQUAL,
-          AND_AND,
-          OR_OR,
-          PIPE,
-          EOF ->
-          true;
+      case LEFT_BRACE, MAP_OPEN, INTERPOLATION_START, COMMA, EOF -> true;
       default -> false;
     };
   }
@@ -96,24 +72,6 @@ final class Newlines {
   private static boolean suppressesBefore(TokenKind kind) {
     return switch (kind) {
       case RIGHT_BRACE, INTERPOLATION_END, PIPE, ELSE -> true;
-      default -> false;
-    };
-  }
-
-  private static boolean endsOperand(TokenKind kind) {
-    return switch (kind) {
-      case INT,
-          FLOAT,
-          BOOL,
-          STRING,
-          STRING_END,
-          IDENT,
-          TYPE_IDENT,
-          RIGHT_PAREN,
-          RIGHT_BRACKET,
-          RIGHT_BRACE,
-          QUESTION ->
-          true;
       default -> false;
     };
   }

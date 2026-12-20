@@ -10,6 +10,7 @@ import com.thelivan.tlang.diag.TextEdit;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /** Streaming lexer. Token values retain their original spelling, including escapes. */
 public final class Lexer {
@@ -20,6 +21,7 @@ public final class Lexer {
   private final String file;
   private final String source;
   private final DiagnosticBag diagnostics;
+  private final Consumer<Token> comments;
   private final Newlines newlines = new Newlines(this::rawToken);
   private final ArrayDeque<Interpolation> interpolations = new ArrayDeque<>();
   private final ArrayDeque<Token> queued = new ArrayDeque<>();
@@ -29,9 +31,15 @@ public final class Lexer {
   private int column = 1;
 
   public Lexer(String file, String source, DiagnosticBag diagnostics) {
+    this(file, source, diagnostics, null);
+  }
+
+  /** Reports complete comments in source order without adding them to the parser's token stream. */
+  public Lexer(String file, String source, DiagnosticBag diagnostics, Consumer<Token> comments) {
     this.file = Objects.requireNonNull(file);
     this.source = Objects.requireNonNull(source);
     this.diagnostics = Objects.requireNonNull(diagnostics);
+    this.comments = comments;
   }
 
   public Token next() {
@@ -51,6 +59,9 @@ public final class Lexer {
       if (ch == '/' && take('/')) {
         while (peek() != -1 && !newline(peek())) {
           advance();
+        }
+        if (comments != null) {
+          comments.accept(token(TokenKind.COMMENT, start));
         }
         continue;
       }
@@ -136,6 +147,9 @@ public final class Lexer {
       } else if (ch == '*' && take('/')) {
         depth--;
         if (depth == 0) {
+          if (comments != null) {
+            comments.accept(token(TokenKind.COMMENT, opening));
+          }
           return;
         }
       } else if (newline(ch) && queued.isEmpty()) {
