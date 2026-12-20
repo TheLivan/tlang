@@ -16,7 +16,13 @@ fn amount(discount: Discount) -> Result[Int, Str] {
   }
 }
 
-pub fn total(order: Order) -> Result[Int, Str] {
+pub fn total(order: Order) -> Result[Int, Str]
+  requires order.subtotal >= 0
+  ensures match result {
+    Ok(value) -> value >= 0 && value <= order.subtotal
+    Err(_) -> true
+  }
+{
   let reduction = amount(order.discount)?
   if reduction > order.subtotal { Err("discount exceeds subtotal") }
   else { Ok(order.subtotal - reduction) }

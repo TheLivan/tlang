@@ -18,7 +18,7 @@
 | Shadowing local variable | **Forbidden** in same function (only `_` may repeat) |
 | Unused import / param / return value | **Compile error**; discard explicitly with `let _ = expr`, prefix unused param `_name` |
 | Empty map `{}` | `#{}` (empty list is `[]`; `{}` is always a block) |
-| Calling I/O in `fn` or `requires`/`ensures` | Mark caller `io fn` (functions and contracts are pure by default) |
+| Calling I/O in `fn` or `requires`/`ensures` | Mark the caller `io fn` for I/O in its body. Contracts must always be pure |
 | `Float` as `Map` key or `Set` element | **Forbidden** (`Float` is not `Hashable`) |
 
 ## 2. Syntax Quick Reference
@@ -85,6 +85,7 @@ io test "can call io fn" {
 - Inside `(...)` or `[...]`: newlines ignored.
 - Line ending with `{`, `#{`, `,`, `:`, `.`, `->`, `=`, `with`, or any binary operator continues on next line.
 - Next line starting with `}`, `|>`, or `else` continues previous expression.
+- Each `requires` or `ensures` ends with a newline. Both take pure `Bool` expressions without `return` or `?`. Only `ensures` binds `result`.
 - `return expr` must start `expr` on the **same line** as `return`.
 - Trailing commas are allowed in parameter/argument/collection/field lists.
 - Top-level declarations are private by default; export with `pub`. Declaration order within a file does not matter. Cyclic imports are forbidden.

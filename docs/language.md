@@ -96,6 +96,30 @@ Import `std.map`, `std.set`, or `std.math` for immutable maps (`#{k: v}` / `Map[
 
 `std.io` provides `println`, `print`, `readLine`, `readFile`, and `writeFile`, all marked `io fn`.
 
+## Function contracts
+
+Use `requires` to check a caller's inputs and `ensures` to check the returned value. Each condition ends with a newline. Inside `ensures`, `result` has the function's return type. Choose a different parameter name to avoid shadowing it.
+
+```tlang
+module inventory
+
+pub fn remaining(stock: Int, sold: Int) -> Int
+  requires stock >= 0
+  requires sold >= 0 && sold <= stock
+  ensures result >= 0 && result <= stock
+{
+  stock - sold
+}
+
+test "selling the last item" {
+  assert remaining(1, 1) == 0
+}
+```
+
+The compiler checks that each condition is a pure `Bool`, even on an `io fn`. An I/O call in a contract produces `E303_IMPURE_CONTRACT`. Conditions cannot exit the function with `return` or `?`.
+
+The checks run at runtime, including when Java calls the function. Preconditions run before the body. Postconditions run on every normal return, including explicit `return` and `None` or `Err` propagated by `?`. A panic skips postconditions. A false condition raises `CONTRACT_VIOLATION`. Use `Option` or `Result` for expected failures that callers can handle.
+
 ## Tests and assertions
 
 A [test](cli.md#running-tests) can call private functions in its module. Give each test a unique string literal name. Use `io test` for tests that call I/O functions.
@@ -119,4 +143,4 @@ test "calculates order total" {
 
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Contracts (`requires`/`ensures`), lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.
+The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Lambdas (`list.map`/`filter`/`fold`), user-defined generics, `outline`/`slice`/`replace`/`fmt`, and calls into arbitrary Java code are still pending.

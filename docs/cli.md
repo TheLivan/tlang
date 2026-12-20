@@ -39,6 +39,8 @@ With `--json`, stdout contains one report with `ok`, `durationMs`, `passed`, `fa
 
 For a failed comparison, inspect `expression`, `left` and `right`. Failed equality checks also report the first difference in `diff`. For example, when two `Some(Account { ... })` values differ in their balance, `diff.path` is `Some.value.balance`.
 
+A failed [function contract](language.md#function-contracts) reports `kind` as `CONTRACT_VIOLATION`. The `file`, `line` and `expression` identify the failing clause. The `message` distinguishes a precondition from a postcondition.
+
 ## Multi-module projects
 
 Pass the source root to check, build or run all `.tl` files below it. Module names must match paths relative to that root. For example, `src/app/pricing.tl` declares `module app.pricing`.
