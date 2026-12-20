@@ -108,7 +108,7 @@ class SymbolReplacerTest {
     var file = root.resolve("demo.tl");
     String current = "module demo\nfn f() {}";
     Files.writeString(file, current);
-    assertThrows(IOException.class, () -> SymbolReplacer.writeAtomically(file, "old", "new"));
+    assertThrows(IOException.class, () -> new SourceEdit(file, "old", "new").writeAtomically());
     assertEquals(current, Files.readString(file));
     try (var files = Files.list(root)) {
       assertEquals(List.of(file), files.toList());

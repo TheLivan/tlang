@@ -2,18 +2,13 @@ package com.thelivan.tlang;
 
 import static com.thelivan.tlang.diag.ErrorCode.E004_SYNTAX_ERROR;
 import static com.thelivan.tlang.diag.ErrorCode.E104_DUPLICATE_DECLARATION;
-import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
-import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.DiagnosticBag;
 import com.thelivan.tlang.parser.Parser;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.List;
 
 /** Replaces one declaration after parsing both the input and the resulting source file. */
@@ -51,11 +46,7 @@ public final class SymbolReplacer {
         throw new IOException("Module resolves outside the source directory: " + file);
       }
     }
-    if (!Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
-        .isRegularFile()) {
-      throw new IOException("Expected a regular source file: " + file);
-    }
-    String original = Files.readString(file);
+    String original = SourceEdit.read(file);
     var source = new Problems(file.toString(), original, bag);
     var module = Parser.parseModule(source.file(), original, bag);
     if (bag.hasErrors()) {
@@ -81,28 +72,9 @@ public final class SymbolReplacer {
     if (!updated.equals(original)) {
       Parser.parseModule(source.file(), updated, bag);
       if (!bag.hasErrors()) {
-        writeAtomically(file, original, updated);
+        new SourceEdit(file, original, updated).writeAtomically();
       }
     }
     return bag.diagnostics();
-  }
-
-  static void writeAtomically(Path file, String original, String updated) throws IOException {
-    Path temp = Files.createTempFile(file.toAbsolutePath().getParent(), ".tlang-", ".tmp");
-    try {
-      Files.writeString(temp, updated);
-      var posix = Files.getFileAttributeView(file, PosixFileAttributeView.class);
-      if (posix != null) {
-        Files.setPosixFilePermissions(temp, posix.readAttributes().permissions());
-      }
-      // Do not overwrite an intervening edit observed before the atomic rename.
-      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-          || !Files.readString(file).equals(original)) {
-        throw new IOException("Source changed during replacement: " + file);
-      }
-      Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
-    } finally {
-      Files.deleteIfExists(temp);
-    }
   }
 }

@@ -75,7 +75,7 @@ final class Project {
     return Tlang.compileModules(generated, output, mode == Tlang.Mode.RUN);
   }
 
-  private static Analysis analyze(Path root, boolean build) throws IOException {
+  static List<Path> sourceFiles(Path root) throws IOException {
     List<Path> paths;
     try (var stream = Files.walk(root)) {
       paths =
@@ -88,8 +88,12 @@ final class Project {
     if (paths.isEmpty()) {
       throw new IOException("no .tl source files found in directory: " + root);
     }
+    return paths;
+  }
+
+  private static Analysis analyze(Path root, boolean build) throws IOException {
     var parsed = new ArrayList<UnitFile>();
-    for (Path path : paths) {
+    for (Path path : sourceFiles(root)) {
       String rel = relative(root, path);
       String expected = rel.substring(0, rel.length() - 3).replace('/', '.');
       String source = Files.readString(path, StandardCharsets.UTF_8);

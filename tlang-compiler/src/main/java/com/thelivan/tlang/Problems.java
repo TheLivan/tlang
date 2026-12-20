@@ -59,11 +59,14 @@ final class Problems {
         .replace('\r', '\n');
   }
 
-  String replace(Span span, String text) {
+  static String newline(String source) {
     var breaks = LINE_BREAK.matcher(source);
-    String newline = breaks.find() ? breaks.group() : "\n";
+    return breaks.find() ? breaks.group() : "\n";
+  }
+
+  String replace(Span span, String text) {
     return source.substring(0, offset(span.startLine(), span.startCol()))
-        + text.replace("\n", newline)
+        + text.replace("\n", newline(source))
         + source.substring(offset(span.endLine(), span.endCol()));
   }
 
