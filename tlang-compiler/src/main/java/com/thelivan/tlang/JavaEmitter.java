@@ -103,25 +103,7 @@ final class JavaEmitter {
           indent--;
           line("}");
         }
-        case Function f -> {
-          line(
-              f.name().span(),
-              access
-                  + "static "
-                  + java(symbols.type(f.result()))
-                  + " "
-                  + id(f.name())
-                  + "("
-                  + parameters(f.parameters(), true)
-                  + ") {");
-          indent++;
-          for (Parameter param : f.parameters()) {
-            guard(param, true);
-          }
-          emitReturn(f.body().span(), block(f.body()));
-          indent--;
-          line("}");
-        }
+        case Function f -> function(access, f);
         case Declaration.Const ignored -> {} // Emit in dependency order below.
       }
     }
@@ -173,6 +155,65 @@ final class JavaEmitter {
     indent--;
     line("}");
     return new Output(name, code.toString(), lines.toString(), runnable);
+  }
+
+  private void function(String access, Function f) {
+    String type = java(symbols.type(f.result()));
+    String name = id(f.name());
+    String params = "(" + parameters(f.parameters(), true) + ") {";
+    line(f.name().span(), access + "static " + type + " " + name + params);
+    indent++;
+    for (Parameter param : f.parameters()) {
+      guard(param, true);
+    }
+    if (emitContracts("require", f.requires())) {
+      if (!f.ensures().isEmpty()) {
+        // Keep every return path, including ?, inside the body method.
+        String body = "$body$" + name;
+        String args =
+            f.parameters().stream().map(p -> localName(p.name())).collect(Collectors.joining(", "));
+        line(f.body().span(), type + " $result = " + body + "(" + args + ");");
+        if (emitContracts("ensure", f.ensures())) {
+          line(f.body().span(), "return $result;");
+        }
+        indent--;
+        line("}");
+        line("");
+        line(f.name().span(), "private static " + type + " " + body + params);
+        indent++;
+      }
+      emitReturn(f.body().span(), block(f.body()));
+    }
+    indent--;
+    line("}");
+  }
+
+  private String sourceLocation(Span span, Expression expression) {
+    return quote(symbols.problems.file())
+        + ", "
+        + span.startLine()
+        + ", "
+        + quote(symbols.problems.text(expression.span()));
+  }
+
+  private boolean emitContracts(String method, List<Expression> conditions) {
+    for (Expression condition : conditions) {
+      Emitted value = expression(condition);
+      if (value.diverged()) {
+        return false;
+      }
+      Span span = condition.span();
+      line(
+          span,
+          "tlang.runtime.Contracts."
+              + method
+              + "("
+              + value.value()
+              + ", "
+              + sourceLocation(span, condition)
+              + ");");
+    }
+    return true;
   }
 
   private void record(String access, Token name, List<Parameter> fields, String suffix) {
@@ -809,11 +850,7 @@ final class JavaEmitter {
           assertion.span(),
           "tlang.runtime.PowerAssert."
               + call
-              + quote(symbols.problems.file())
-              + ", "
-              + assertion.span().startLine()
-              + ", "
-              + quote(symbols.problems.text(assertion.condition().span()))
+              + sourceLocation(assertion.span(), assertion.condition())
               + ", "
               + message.value()
               + ");");

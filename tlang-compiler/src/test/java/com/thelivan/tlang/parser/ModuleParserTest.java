@@ -59,6 +59,39 @@ class ModuleParserTest {
   }
 
   @Test
+  void parsesFunctionContractsWithMultilineConditions() {
+    var module =
+        parse(
+            """
+        module demo
+        pub io fn f(x: Int) -> Option[Int] requires x >= 0
+          requires x <
+            10
+          ensures match result {
+            Some(v) -> v == x
+            None -> false
+          }
+        { Some(x) }
+        """);
+    var f = only(Declaration.Function.class, module.declarations());
+    assertEquals(2, f.requires().size());
+    assertEquals(new Span(3, 12, 4, 7), f.requires().getLast().span());
+    assertEquals(new Span(5, 11, 8, 4), only(Match.class, f.ensures()).span());
+  }
+
+  @Test
+  void recoversAtNextDeclarationAfterMalformedContract() {
+    for (String header :
+        List.of("requires", "ensures true {}", "requires true", "ensures true requires false")) {
+      var bag = new DiagnosticBag();
+      var module =
+          Parser.parseModule("demo.tl", "module demo\nfn f()\n  " + header + "\nfn next() {}", bag);
+      assertEquals(ErrorCode.E004_SYNTAX_ERROR, bag.diagnostics().getFirst().code());
+      assertEquals("next", only(Declaration.Function.class, module.declarations()).name().value());
+    }
+  }
+
+  @Test
   void parsesRecordsWithCommasOrNewlinesAndTypeArguments() {
     var module =
         parse(

@@ -27,6 +27,35 @@ class BuildTest {
   @TempDir Path output;
 
   @Test
+  void enforcesContractsForJavaCallersAndRecursiveCalls() throws Exception {
+    var source =
+        """
+        module demo
+        pub fn countdown(n: Int) -> Int
+          requires n >= 0
+          ensures result == 0
+        {
+          if n < 0 { panic("body must not run") }
+          if n == 1 { return 1 }
+          if n == 0 { 0 } else { countdown(n - 1) - 1 }
+        }
+        """;
+    assertEquals(List.of(), Tlang.build("demo.tl", source, output));
+    try (var loader = loader()) {
+      var method = loader.loadClass("demo").getMethod("countdown", long.class);
+      assertEquals(0L, method.invoke(null, 0L));
+      var pre = assertThrows(InvocationTargetException.class, () -> method.invoke(null, -1L));
+      assertEquals(
+          "Precondition failed: n >= 0",
+          assertInstanceOf(TPanicException.class, pre.getCause()).getMessage());
+      var post = assertThrows(InvocationTargetException.class, () -> method.invoke(null, 2L));
+      assertEquals(
+          "Postcondition failed: result == 0",
+          assertInstanceOf(TPanicException.class, post.getCause()).getMessage());
+    }
+  }
+
+  @Test
   void initializesConstantsThroughCallsPipesAndRecursiveFunctions() throws Exception {
     String source =
         """

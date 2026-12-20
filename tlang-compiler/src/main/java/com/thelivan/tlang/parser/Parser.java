@@ -732,11 +732,10 @@ public final class Parser {
   // Skips to the next line that starts a declaration.
   private void syncDeclaration() {
     while (current.kind() != TokenKind.EOF) {
-      boolean lineEnd = current.kind() == TokenKind.NL;
-      advance();
-      if (lineEnd && startsDeclaration()) {
+      if (previous != null && previous.kind() == TokenKind.NL && startsDeclaration()) {
         return;
       }
+      advance();
     }
   }
 
@@ -927,6 +926,24 @@ public final class Parser {
                   new Span(end.endLine(), end.endCol(), end.endLine(), end.endCol())),
               List.of());
     }
+    var requires = new ArrayList<Expression>();
+    var ensures = new ArrayList<Expression>();
+    if (current.kind() == TokenKind.NL) {
+      advance();
+      if (current.kind() != TokenKind.REQUIRES && current.kind() != TokenKind.ENSURES) {
+        expect("requires or ensures");
+        return Optional.empty();
+      }
+    }
+    while (current.kind() == TokenKind.REQUIRES || current.kind() == TokenKind.ENSURES) {
+      var clauses = advance().kind() == TokenKind.REQUIRES ? requires : ensures;
+      clauses.add(parseExpression());
+      if (current.kind() != TokenKind.NL) {
+        expect("NL");
+        return Optional.empty();
+      }
+      skipLineBreaks();
+    }
     if (current.kind() != TokenKind.LEFT_BRACE) {
       expect("{");
       return Optional.empty();
@@ -934,7 +951,16 @@ public final class Parser {
     Block body = block();
     return Optional.of(
         new Declaration.Function(
-            exported, name, keyword, io, parameters, result, body, start.through(body.span())));
+            exported,
+            name,
+            keyword,
+            io,
+            parameters,
+            result,
+            requires,
+            ensures,
+            body,
+            start.through(body.span())));
   }
 
   private Optional<Token> typeName() {

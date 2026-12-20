@@ -43,6 +43,8 @@ public sealed interface Declaration
       boolean io,
       List<Parameter> parameters,
       TypeRef result,
+      List<Expression> requires,
+      List<Expression> ensures,
       Block body,
       Span span)
       implements Declaration {
@@ -51,6 +53,8 @@ public sealed interface Declaration
       Objects.requireNonNull(keyword);
       parameters = List.copyOf(parameters);
       Objects.requireNonNull(result);
+      requires = List.copyOf(requires);
+      ensures = List.copyOf(ensures);
       Objects.requireNonNull(body);
       Objects.requireNonNull(span);
     }

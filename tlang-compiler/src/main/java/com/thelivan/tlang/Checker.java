@@ -21,6 +21,7 @@ import static com.thelivan.tlang.diag.ErrorCode.E206_INVALID_TRY_OPERATOR;
 import static com.thelivan.tlang.diag.ErrorCode.E207_UNUSED_VALUE;
 import static com.thelivan.tlang.diag.ErrorCode.E209_IMPLICIT_STR_CONCAT;
 import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
+import static com.thelivan.tlang.diag.ErrorCode.E303_IMPURE_CONTRACT;
 import static com.thelivan.tlang.diag.ErrorCode.E304_ASSIGN_TO_IMMUTABLE;
 
 import com.thelivan.tlang.ast.Assertion;
@@ -87,6 +88,7 @@ final class Checker {
   private final Map<String, Token> unused = new LinkedHashMap<>();
   private Declaration current;
   private TestDecl test;
+  private boolean inContract;
   private int depth;
 
   Checker(Symbols symbols, Problems problems, boolean build) {
@@ -103,7 +105,9 @@ final class Checker {
         for (Parameter p : f.parameters()) {
           bind(p.name(), symbols.type(p.type()), false);
         }
-        check(f.body(), symbols.type(f.result()));
+        Type result = symbols.type(f.result());
+        checkContracts(f, result);
+        check(f.body(), result);
       } else if (decl instanceof Declaration.Const c) {
         check(c.value(), symbols.type(c.type()));
       }
@@ -125,6 +129,28 @@ final class Checker {
     test = null;
     symbols.checkUnusedImports();
     return new Checked(types, targets, constants.sorted(symbols.declarations, problems));
+  }
+
+  private void checkContracts(Function f, Type result) {
+    inContract = true;
+    for (Expression condition : f.requires()) {
+      check(condition, BOOL);
+    }
+    if (!f.ensures().isEmpty()) {
+      if (locals.containsKey("result")) {
+        problems.error(
+            E106_SHADOWED_BINDING,
+            f.ensures().getFirst().span(),
+            "Postcondition 'result' would shadow the parameter 'result'");
+      } else {
+        locals.put("result", result);
+        for (Expression condition : f.ensures()) {
+          check(condition, BOOL);
+        }
+        locals.remove("result");
+      }
+    }
+    inContract = false;
   }
 
   private void clearBindings() {
@@ -219,9 +245,13 @@ final class Checker {
             yield condition.equals(NEVER) ? NEVER : UNIT;
           }
           case Return ret -> {
-            if (current instanceof Declaration.Const) {
+            if (inContract || current instanceof Declaration.Const) {
               problems.error(
-                  E004_SYNTAX_ERROR, ret.span(), "Cannot return from a constant initializer");
+                  E004_SYNTAX_ERROR,
+                  ret.span(),
+                  inContract
+                      ? "Cannot return from a contract"
+                      : "Cannot return from a constant initializer");
               ret.value().ifPresent(value -> check(value, UNKNOWN));
               yield NEVER;
             }
@@ -584,7 +614,9 @@ final class Checker {
   }
 
   private void effect(Span span, String name) {
-    if (test != null) {
+    if (inContract) {
+      problems.error(E303_IMPURE_CONTRACT, span, "Contract cannot call io function '" + name + "'");
+    } else if (test != null) {
       if (!test.io()) {
         Span start = test.span();
         problems.report(
@@ -872,6 +904,10 @@ final class Checker {
 
   private Type propagate(Propagate p) {
     Type operand = check(p.operand(), UNKNOWN);
+    if (inContract) {
+      problems.error(E206_INVALID_TRY_OPERATOR, p.span(), "Cannot propagate from a contract");
+      return UNKNOWN;
+    }
     Type result = current instanceof Function f ? symbols.type(f.result()) : UNIT;
     if (operand.equals(UNKNOWN)) {
       return UNKNOWN;
