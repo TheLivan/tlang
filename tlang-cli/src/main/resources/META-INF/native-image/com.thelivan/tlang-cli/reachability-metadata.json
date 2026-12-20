@@ -2,6 +2,9 @@
   "reflection": [
     { "type": "com.thelivan.tlang.cli.Main", "allDeclaredFields": true, "allDeclaredMethods": true },
     { "type": "com.thelivan.tlang.cli.JsonRenderer$Report", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.SourceContext$Module", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.SourceContext$Item", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
+    { "type": "com.thelivan.tlang.SourceContext$Test", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
     { "type": "com.thelivan.tlang.diag.Diagnostic", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },
     { "type": "com.thelivan.tlang.diag.ErrorCode", "allDeclaredFields": true },
     { "type": "com.thelivan.tlang.diag.Span", "allDeclaredFields": true, "allDeclaredMethods": true, "allDeclaredConstructors": true },

@@ -30,6 +30,45 @@ class CliTest {
   private static final String VALID_SOURCE = "module demo\npub fn answer() -> Int { 42 }\n";
   private static final String INVALID_LEXER_SOURCE =
       "module demo\npub fn answer() -> Int { 42; }\n";
+  private static final String RATES_SOURCE =
+      """
+      module shop.rates
+      pub fn vat(n: Int) -> Int { n + 444444 }
+      """;
+  private static final String INVENTORY_SOURCE =
+      """
+      module shop.inventory
+      import std.io
+      import shop.rates
+      pub let DEFAULT_TAX: Int = 987654
+      pub record Item { name: Str, price: Int }
+      pub enum Tag {
+        Fresh
+        Clearance
+      }
+      pub fn total(item: Item, tag: Tag) -> Int
+        requires item.price >= 0
+        ensures result >= 0
+      {
+        let base = helper(item.price) + rates.vat(item.price)
+        let extra = match tag {
+          Tag.Fresh -> 1
+          Tag.Clearance -> 2
+        }
+        base + extra + 111111
+      }
+      fn helper(n: Int) -> Int { n + 222222 }
+      fn unrelated() -> Int { 333333 }
+      pub io fn report(item: Item) {
+        io.println("REPORT_BODY_ONLY ${item.name}")
+      }
+      test "total handles items" {
+        assert total(Item { name: "x", price: 1 }, Tag.Fresh) + 555555 > 0
+      }
+      test "unrelated test" {
+        assert unrelated() + 666666 > 0
+      }
+      """;
 
   private record RunResult(int exitCode, String stdout, String stderr) {}
 
@@ -520,11 +559,15 @@ class CliTest {
     var root = invoke("--help");
     assertEquals(Main.EXIT_OK, root.exitCode());
     assertTrue(root.stdout().contains("Commands:"));
-    for (String command : List.of("build", "check", "run", "test")) {
+    for (String command : List.of("build", "check", "run", "test", "outline", "slice")) {
       var result = invoke(command, "--help");
       assertEquals(Main.EXIT_OK, result.exitCode());
       assertTrue(result.stdout().contains("Usage: tlang " + command));
       assertEquals("", result.stderr());
+      if (command.equals("outline") || command.equals("slice")) {
+        assertTrue(result.stdout().contains(command.equals("outline") ? "--compact" : "--depth"));
+        assertTrue(result.stdout().contains("--json"));
+      }
       if (command.equals("test")) {
         assertTrue(result.stdout().contains("--filter"));
         assertTrue(result.stdout().contains("--json"));
@@ -707,6 +750,13 @@ class CliTest {
         List.of("run", "demo.tl", "extra", "--", "a"),
         List.of("run", "--", "demo.tl", "extra"),
         List.of("run", "--json", "demo.tl"),
+        List.of("outline"),
+        List.of("slice"),
+        List.of("slice", "demo::f"),
+        List.of("slice", "demo::f", "--depth", "-1", "demo.tl"),
+        List.of("slice", "demo", "demo.tl"),
+        List.of("slice", "::f", "demo.tl"),
+        List.of("slice", "demo::", "demo.tl"),
         List.of("check"),
         List.of("check", "--json"),
         List.of("check", "--unknown", "demo.tl"),
@@ -886,5 +936,121 @@ class CliTest {
     assertEquals("", result.stdout());
     assertTrue(result.stderr().contains("error:"));
     assertFalse(result.stderr().contains("\tat "));
+  }
+
+  @Test
+  void outlineShowsSignaturesTypesAndContractsWithoutBodies(@TempDir Path dir) throws IOException {
+    writeOutlineProject(dir);
+    for (var result :
+        List.of(
+            invoke("outline", dir.toString()), invoke("outline", "--compact", dir.toString()))) {
+      assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+      String text = result.stdout();
+      for (String part :
+          List.of(
+              "module shop.inventory",
+              "module shop.rates",
+              "record Item",
+              "enum Tag",
+              "Clearance",
+              "pub fn total",
+              "requires item.price >= 0",
+              "ensures result >= 0",
+              "fn helper",
+              "pub io fn report",
+              "test \"total handles items\"")) {
+        assertTrue(text.contains(part), text);
+      }
+      assertNoOutlineBodies(text);
+    }
+    var compact = invoke("outline", "--compact", "--json", dir.toString());
+    var inventory = contextModules(compact).get(0).getAsJsonObject();
+    assertNoOutlineBodies(compact.stdout());
+    assertEquals("shop.inventory", inventory.get("name").getAsString());
+    assertTrue(inventory.get("file").getAsString().endsWith("inventory.tl"));
+    assertEquals(2, inventory.getAsJsonArray("imports").size());
+    var total = inventory.getAsJsonArray("declarations").get(3).getAsJsonObject();
+    assertEquals("total", total.get("name").getAsString());
+    assertEquals("fn", total.get("kind").getAsString());
+    assertEquals(10, total.get("line").getAsInt());
+    String signature = total.get("source").getAsString();
+    assertEquals(1, signature.lines().count());
+    assertTrue(signature.contains("ensures result >= 0"), signature);
+    assertEquals(2, inventory.getAsJsonArray("tests").size());
+  }
+
+  @Test
+  void sliceExpandsOnlySelectedDependencies(@TempDir Path dir) throws IOException {
+    writeOutlineProject(dir);
+    String selector = "shop.inventory::total";
+    RunResult result = invoke("slice", selector, dir.toString());
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    String text = result.stdout();
+    for (String part :
+        List.of(
+            "pub fn total",
+            "111111",
+            "record Item",
+            "enum Tag",
+            "fn helper",
+            "fn vat",
+            "total handles items",
+            "555555")) {
+      assertTrue(text.contains(part), text);
+    }
+    for (String part :
+        List.of("222222", "444444", "unrelated", "report", "std.io", "DEFAULT_TAX")) {
+      assertFalse(text.contains(part), text);
+    }
+    var expanded = invoke("slice", selector, "--depth", "1", "--json", dir.toString());
+    var modules = contextModules(expanded);
+    assertEquals(2, modules.size());
+    var tests = modules.get(0).getAsJsonObject().getAsJsonArray("tests");
+    assertEquals(1, tests.size());
+    assertEquals("total handles items", tests.get(0).getAsJsonObject().get("name").getAsString());
+    assertTrue(expanded.stdout().contains("222222"));
+    assertTrue(expanded.stdout().contains("444444"));
+    assertFalse(expanded.stdout().contains("unrelated"));
+  }
+
+  @Test
+  void sliceUnknownWellFormedSelectorReportsE101Json(@TempDir Path dir) throws IOException {
+    writeOutlineProject(dir);
+    var result = invoke("slice", "shop.inventory::tota", "--json", dir.toString());
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stderr());
+    var root = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertFalse(root.get("ok").getAsBoolean());
+    var error = root.getAsJsonArray("diagnostics").get(0).getAsJsonObject();
+    assertEquals("E101_UNKNOWN_SYMBOL", error.get("code").getAsString());
+    assertEquals("total", error.getAsJsonArray("candidates").get(0).getAsString());
+  }
+
+  private static void writeOutlineProject(Path root) throws IOException {
+    writeModule(root, "shop/rates.tl", RATES_SOURCE);
+    writeModule(root, "shop/inventory.tl", INVENTORY_SOURCE);
+  }
+
+  private static void assertNoOutlineBodies(String output) {
+    for (String body :
+        List.of(
+            "111111",
+            "222222",
+            "333333",
+            "444444",
+            "555555",
+            "666666",
+            "987654",
+            "REPORT_BODY_ONLY")) {
+      assertFalse(output.contains(body), output);
+    }
+  }
+
+  private static JsonArray contextModules(RunResult result) {
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr() + result.stdout());
+    assertEquals("", result.stderr());
+    var root = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertTrue(root.get("ok").getAsBoolean());
+    return root.getAsJsonArray("modules");
   }
 }

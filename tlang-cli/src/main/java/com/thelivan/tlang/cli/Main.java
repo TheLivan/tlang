@@ -1,6 +1,7 @@
 package com.thelivan.tlang.cli;
 
 import com.google.gson.JsonObject;
+import com.thelivan.tlang.SourceContext;
 import com.thelivan.tlang.Tlang;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.Severity;
@@ -18,7 +19,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ScopeType;
 
-@Command(name = "tlang", description = "Check, build, run and test tlang modules.")
+@Command(name = "tlang", description = "Inspect, check, build, run and test tlang modules.")
 public final class Main {
   static final int EXIT_OK = 0;
   static final int EXIT_ERROR = 1;
@@ -85,6 +86,69 @@ public final class Main {
       return ok ? EXIT_OK : EXIT_ERROR;
     }
     return report(diagnostics);
+  }
+
+  @Command(description = "Show types, constants and function signatures without bodies.")
+  int outline(
+      @Parameters(paramLabel = "<path>") Path file,
+      @Option(names = "--compact", description = "Use one line per declaration.") boolean compact,
+      @Option(names = "--json", description = "Print structured source context.") boolean json)
+      throws IOException {
+    long start = System.nanoTime();
+    return context(SourceContext.outline(file, compact), json, compact, start);
+  }
+
+  @Command(description = "Show a declaration with its dependencies and directly related tests.")
+  int slice(
+      @Parameters(index = "0", paramLabel = "<module::symbol>") String selector,
+      @Parameters(index = "1", paramLabel = "<path>") Path file,
+      @Option(
+              names = "--depth",
+              paramLabel = "N",
+              defaultValue = "0",
+              description = "Expand N levels of dependency bodies (default: 0).")
+          int depth,
+      @Option(names = "--json", description = "Print structured source context.") boolean json)
+      throws IOException {
+    if (depth < 0
+        || !selector.matches(
+            "[a-z_][a-zA-Z0-9_]*(?:[.][a-z_][a-zA-Z0-9_]*)*::[a-zA-Z_][a-zA-Z0-9_]*")) {
+      throw new CommandLine.ParameterException(
+          spec.commandLine().getParseResult().subcommand().commandSpec().commandLine(),
+          "Expected module::symbol and a non-negative --depth");
+    }
+    long start = System.nanoTime();
+    return context(SourceContext.slice(file, selector, depth), json, false, start);
+  }
+
+  private int context(SourceContext context, boolean json, boolean compact, long start) {
+    boolean failed = context.diagnostics().stream().anyMatch(d -> d.severity() == Severity.ERROR);
+    if (json) {
+      out.println(
+          failed
+              ? JsonRenderer.renderCheck(
+                  false, (System.nanoTime() - start) / 1_000_000L, context.diagnostics())
+              : JsonRenderer.renderContext(context, compact));
+    } else if (report(context.diagnostics()) == EXIT_OK) {
+      for (var module : context.modules()) {
+        out.println("module " + module.name());
+        module.imports().forEach(out::println);
+        for (var item : module.declarations()) {
+          if (!compact) {
+            out.println();
+          }
+          out.println(item.source());
+        }
+        for (var test : module.tests()) {
+          if (!compact) {
+            out.println();
+          }
+          out.println(test.source());
+        }
+        out.println();
+      }
+    }
+    return failed ? EXIT_ERROR : EXIT_OK;
   }
 
   @Command(description = "Compile a module or directory to Java 21 classes.")
