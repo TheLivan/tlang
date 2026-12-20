@@ -1,0 +1,420 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "tlang",
+  "scopeName": "source.tlang",
+  "patterns": [
+    {
+      "include": "#code"
+    }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#booleans" },
+        { "include": "#numbers" },
+        { "include": "#types" },
+        { "include": "#operators" },
+        { "include": "#calls-and-identifiers" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.tlang",
+          "match": "(//).*$",
+          "captures": {
+            "1": { "name": "punctuation.definition.comment.tlang" }
+          }
+        },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.tlang",
+      "begin": "/\\*",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.comment.begin.tlang" }
+      },
+      "end": "\\*/",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.comment.end.tlang" }
+      },
+      "patterns": [
+        { "include": "#block-comment" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.tlang",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.tlang" }
+      },
+      "end": "\"|(?=$)",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.tlang" }
+      },
+      "patterns": [
+        { "include": "#string-escapes" },
+        { "include": "#string-interpolation" }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.tlang",
+          "match": "\\\\[\"\\\\$nrt]"
+        },
+        {
+          "name": "invalid.illegal.escape.tlang",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "string-interpolation": {
+      "name": "meta.embedded.expression.tlang meta.template.expression.tlang",
+      "begin": "\\$\\{",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.begin.tlang" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.end.tlang" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#interpolation-braces" },
+        { "include": "#code" }
+      ]
+    },
+    "interpolation-braces": {
+      "patterns": [
+        {
+          "begin": "#\\{",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.map.begin.tlang" }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.braces.end.tlang" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#interpolation-braces" },
+            { "include": "#code" }
+          ]
+        },
+        {
+          "begin": "\\{",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.braces.begin.tlang" }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.braces.end.tlang" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#interpolation-braces" },
+            { "include": "#code" }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(module)\\s+([a-z_][a-zA-Z0-9_]*(?:\\.[a-z_][a-zA-Z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.module.tlang" },
+            "2": {
+              "patterns": [
+                {
+                  "name": "entity.name.namespace.tlang",
+                  "match": "[a-z_][a-zA-Z0-9_]*"
+                },
+                {
+                  "name": "punctuation.accessor.dot.tlang",
+                  "match": "\\."
+                }
+              ]
+            }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([a-z_][a-zA-Z0-9_]*(?:\\.[a-z_][a-zA-Z0-9_]*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.tlang" },
+            "2": {
+              "patterns": [
+                {
+                  "name": "entity.name.namespace.tlang",
+                  "match": "[a-z_][a-zA-Z0-9_]*"
+                },
+                {
+                  "name": "punctuation.accessor.dot.tlang",
+                  "match": "\\."
+                }
+              ]
+            }
+          }
+        },
+        {
+          "match": "\\b(record)\\s+([A-Z][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.record.tlang" },
+            "2": { "name": "entity.name.type.record.tlang" }
+          }
+        },
+        {
+          "match": "\\b(enum)\\s+([A-Z][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.enum.tlang" },
+            "2": { "name": "entity.name.type.enum.tlang" }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([a-z_][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.tlang" },
+            "2": { "name": "entity.name.function.tlang" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "storage.modifier.visibility.pub.tlang",
+          "match": "(?<!\\.)\\bpub\\b"
+        },
+        {
+          "name": "storage.modifier.effect.io.tlang",
+          "match": "(?<!\\.)\\bio\\b(?!\\.)"
+        },
+        {
+          "name": "storage.type.mutable.var.tlang",
+          "match": "(?<!\\.)\\bvar\\b"
+        },
+        {
+          "name": "storage.type.let.tlang",
+          "match": "(?<!\\.)\\blet\\b"
+        },
+        {
+          "name": "storage.type.record.tlang",
+          "match": "(?<!\\.)\\brecord\\b"
+        },
+        {
+          "name": "storage.type.enum.tlang",
+          "match": "(?<!\\.)\\benum\\b"
+        },
+        {
+          "name": "storage.type.function.tlang",
+          "match": "(?<!\\.)\\bfn\\b"
+        },
+        {
+          "name": "keyword.control.contract.requires.tlang",
+          "match": "(?<!\\.)\\brequires\\b"
+        },
+        {
+          "name": "keyword.control.contract.ensures.tlang",
+          "match": "(?<!\\.)\\bensures\\b"
+        },
+        {
+          "name": "keyword.control.contract.test.tlang",
+          "match": "(?<!\\.)\\btest\\b"
+        },
+        {
+          "name": "keyword.control.contract.assert.tlang",
+          "match": "(?<!\\.)\\bassert\\b"
+        },
+        {
+          "name": "keyword.control.conditional.tlang",
+          "match": "(?<!\\.)\\b(?:if|else)\\b"
+        },
+        {
+          "name": "keyword.control.match.tlang",
+          "match": "(?<!\\.)\\bmatch\\b"
+        },
+        {
+          "name": "keyword.control.loop.tlang",
+          "match": "(?<!\\.)\\b(?:for|in|while)\\b"
+        },
+        {
+          "name": "keyword.control.return.tlang",
+          "match": "(?<!\\.)\\breturn\\b"
+        },
+        {
+          "name": "keyword.control.module.tlang",
+          "match": "(?<!\\.)\\bmodule\\b"
+        },
+        {
+          "name": "keyword.control.import.tlang",
+          "match": "(?<!\\.)\\bimport\\b"
+        },
+        {
+          "name": "keyword.operator.wordlike.with.tlang",
+          "match": "(?<!\\.)\\bwith\\b"
+        }
+      ]
+    },
+    "booleans": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.true.tlang",
+          "match": "(?<!\\.)\\btrue\\b"
+        },
+        {
+          "name": "constant.language.boolean.false.tlang",
+          "match": "(?<!\\.)\\bfalse\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.tlang",
+          "match": "\\b[0-9](?:_?[0-9])*\\.[0-9](?:_?[0-9])*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.tlang",
+          "match": "\\b[0-9](?:_?[0-9])*\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.builtin.io.tlang",
+          "match": "(?<!\\.)\\bIoFn\\b"
+        },
+        {
+          "name": "support.type.builtin.tlang",
+          "match": "(?<!\\.)\\b(?:Int|Float|Bool|Str|Unit|List|Map|Set|Option|Result|Fn)\\b"
+        },
+        {
+          "name": "support.class.builtin.tlang",
+          "match": "(?<!\\.)\\b(?:Some|None|Ok|Err)\\b"
+        },
+        {
+          "name": "entity.name.type.tlang",
+          "match": "\\b[A-Z][a-zA-Z0-9_]*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.pipe.tlang",
+          "match": "\\|>"
+        },
+        {
+          "name": "keyword.operator.try.tlang",
+          "match": "\\?"
+        },
+        {
+          "name": "keyword.operator.arrow.tlang",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.comparison.tlang",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.logical.tlang",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.arithmetic.tlang",
+          "match": "[+\\-*/%]"
+        },
+        {
+          "name": "keyword.operator.assignment.tlang",
+          "match": "="
+        }
+      ]
+    },
+    "calls-and-identifiers": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.tlang",
+          "match": "(?<!\\.)\\b(?:todo|panic)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "entity.name.function.call.tlang",
+          "match": "\\b[a-z_][a-zA-Z0-9_]*(?=\\s*\\()"
+        },
+        {
+          "match": "(\\.)([a-z_][a-zA-Z0-9_]*)\\b(?!\\s*\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.tlang" },
+            "2": { "name": "variable.other.property.tlang" }
+          }
+        },
+        {
+          "name": "variable.language.wildcard.tlang",
+          "match": "(?<![a-zA-Z0-9_])_(?![a-zA-Z0-9_])"
+        },
+        {
+          "name": "variable.other.tlang",
+          "match": "\\b[a-z_][a-zA-Z0-9_]*\\b"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "invalid.illegal.semicolon.tlang",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.section.map.begin.tlang",
+          "match": "#\\{"
+        },
+        {
+          "name": "punctuation.section.braces.begin.tlang",
+          "match": "\\{"
+        },
+        {
+          "name": "punctuation.section.braces.end.tlang",
+          "match": "\\}"
+        },
+        {
+          "name": "punctuation.section.brackets.begin.tlang",
+          "match": "\\["
+        },
+        {
+          "name": "punctuation.section.brackets.end.tlang",
+          "match": "\\]"
+        },
+        {
+          "name": "punctuation.section.parens.begin.tlang",
+          "match": "\\("
+        },
+        {
+          "name": "punctuation.section.parens.end.tlang",
+          "match": "\\)"
+        },
+        {
+          "name": "punctuation.separator.comma.tlang",
+          "match": ","
+        },
+        {
+          "name": "punctuation.separator.colon.tlang",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.accessor.dot.tlang",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}

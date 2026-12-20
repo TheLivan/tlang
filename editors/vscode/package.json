@@ -1,0 +1,40 @@
+{
+  "name": "tlang",
+  "displayName": "tlang",
+  "description": "Syntax highlighting and language configuration for tlang (.tl)",
+  "version": "0.1.0",
+  "publisher": "thelivan",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheLivan/tlang.git"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tlang",
+        "aliases": [
+          "tlang",
+          "Tlang"
+        ],
+        "extensions": [
+          ".tl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tlang",
+        "scopeName": "source.tlang",
+        "path": "./syntaxes/tlang.tmLanguage.json"
+      }
+    ]
+  }
+}
