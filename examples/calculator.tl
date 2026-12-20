@@ -21,28 +21,32 @@ fn charAt(chars: List[Str], index: Int) -> Str {
   }
 }
 
+fn isDigit(c: Str) -> Bool {
+  str.len(c) == 1 && str.contains("0123456789", c)
+}
+
+fn advance(p: Parser) -> Parser {
+  p with { pos: p.pos + 1 }
+}
+
 fn skipWhitespace(p: Parser) -> Parser {
   var pos = p.pos
-  var going = true
-  while going {
-    if pos < list.len(p.chars) && str.isEmpty(str.trim(charAt(p.chars, pos))) {
-      pos = pos + 1
-    } else {
-      going = false
-    }
+  while pos < list.len(p.chars) && str.isEmpty(str.trim(charAt(p.chars, pos))) {
+    pos = pos + 1
   }
-  Parser { chars: p.chars, pos: pos }
+  p with { pos: pos }
 }
 
 fn parseNumber(p: Parser) -> Result[Parsed, Str] {
   var pos = p.pos
   var parts: List[Str] = []
   var seenDot = false
+  var seenDigit = false
   var going = true
   while going {
     let c = charAt(p.chars, pos)
-    let digit = str.len(c) == 1 && str.contains("0123456789", c)
-    if pos < list.len(p.chars) && digit {
+    if pos < list.len(p.chars) && isDigit(c) {
+      seenDigit = true
       parts = list.push(parts, c)
       pos = pos + 1
     } else if pos < list.len(p.chars) && c == "." && !seenDot {
@@ -53,11 +57,13 @@ fn parseNumber(p: Parser) -> Result[Parsed, Str] {
       going = false
     }
   }
-  if list.isEmpty(parts) {
+  if !seenDigit {
     Err("expected a number")
   } else {
-    let value = str.parseFloat(str.join(parts, ""))?
-    Ok(Parsed { value: value, parser: Parser { chars: p.chars, pos: pos } })
+    match str.parseFloat(str.join(parts, "")) {
+      Ok(value) -> Ok(Parsed { value: value, parser: p with { pos: pos } })
+      Err(_) -> Err("invalid number")
+    }
   }
 }
 
@@ -68,24 +74,19 @@ fn parseFactor(p: Parser) -> Result[Parsed, Str] {
   } else {
     let c = charAt(start.chars, start.pos)
     if c == "+" {
-      parseFactor(Parser { chars: start.chars, pos: start.pos + 1 })
+      parseFactor(advance(start))
     } else if c == "-" {
-      let inner = parseFactor(Parser { chars: start.chars, pos: start.pos + 1 })?
+      let inner = parseFactor(advance(start))?
       Ok(Parsed { value: 0.0 - inner.value, parser: inner.parser })
     } else if c == "(" {
-      let inner = parseExpression(Parser { chars: start.chars, pos: start.pos + 1 })?
+      let inner = parseExpression(advance(start))?
       let after = skipWhitespace(inner.parser)
       if charAt(after.chars, after.pos) == ")" {
-        Ok(
-          Parsed {
-            value: inner.value,
-            parser: Parser { chars: after.chars, pos: after.pos + 1 },
-          },
-        )
+        Ok(Parsed { value: inner.value, parser: advance(after) })
       } else {
         Err("expected ')'")
       }
-    } else if str.len(c) == 1 && (str.contains("0123456789", c) || c == ".") {
+    } else if isDigit(c) || c == "." {
       parseNumber(start)
     } else {
       Err("unexpected character: ${c}")
@@ -102,10 +103,10 @@ fn parseTerm(p: Parser) -> Result[Parsed, Str] {
     let after = skipWhitespace(parser)
     let c = charAt(after.chars, after.pos)
     if after.pos < list.len(after.chars) && (c == "*" || c == "/") {
-      let rhs = parseFactor(Parser { chars: after.chars, pos: after.pos + 1 })?
+      let rhs = parseFactor(advance(after))?
       if c == "*" {
         value = value * rhs.value
-      } else if rhs.value == 0.0 {
+      } else if rhs.value >= 0.0 && rhs.value <= 0.0 {
         return Err("division by zero")
       } else {
         value = value / rhs.value
@@ -127,7 +128,7 @@ fn parseExpression(p: Parser) -> Result[Parsed, Str] {
     let after = skipWhitespace(parser)
     let c = charAt(after.chars, after.pos)
     if after.pos < list.len(after.chars) && (c == "+" || c == "-") {
-      let rhs = parseTerm(Parser { chars: after.chars, pos: after.pos + 1 })?
+      let rhs = parseTerm(advance(after))?
       if c == "+" {
         value = value + rhs.value
       } else {
@@ -156,21 +157,20 @@ io fn main() {
   io.println("Calculator. Enter an expression or 'exit'")
   var running = true
   while running {
-    let line = match io.readLine() {
-      Ok(s) -> s
+    match io.readLine() {
+      Ok(line) -> {
+        let trimmed = str.trim(line)
+        if trimmed == "exit" {
+          running = false
+        } else if !str.isEmpty(trimmed) {
+          match calculate(trimmed) {
+            Ok(v) -> io.println("= ${v}")
+            Err(e) -> io.println("error: ${e}")
+          }
+        }
+      }
       Err(_) -> {
         running = false
-        ""
-      }
-    }
-    if running {
-      if str.trim(line) == "exit" {
-        running = false
-      } else if !str.isEmpty(str.trim(line)) {
-        match calculate(line) {
-          Ok(v) -> io.println("= ${v}")
-          Err(e) -> io.println("error: ${e}")
-        }
       }
     }
   }
@@ -182,15 +182,43 @@ test "respects precedence and parentheses" {
   assert calculate("2 * (3 + (4 - 1))") == Ok(12.0)
 }
 
+test "is left-associative" {
+  assert calculate("10 - 3 - 2") == Ok(5.0)
+  assert calculate("10 - 3 + 2") == Ok(9.0)
+  assert calculate("24 / 6 / 2") == Ok(2.0)
+  assert calculate("24 / 6 * 2") == Ok(8.0)
+}
+
 test "handles unary signs, decimals and spaces" {
   assert calculate("-2.5 * -4") == Ok(10.0)
   assert calculate(" 10 / 4 ") == Ok(2.5)
   assert calculate("2 * -(3 + 1)") == Ok(-8.0)
+  assert calculate("+5") == Ok(5.0)
+  assert calculate("--5") == Ok(5.0)
+  assert calculate("- 5") == Ok(-5.0)
+  assert calculate(".5") == Ok(0.5)
+  assert calculate("5.") == Ok(5.0)
 }
 
-test "reports errors" {
+test "reports division by zero including negative zero" {
   assert calculate("1 / 0") == Err("division by zero")
+  assert calculate("1 / (2 - 2)") == Err("division by zero")
+  assert calculate("1 / (0 * -1)") == Err("division by zero")
+  assert calculate("0 / (0 * -1)") == Err("division by zero")
+}
+
+test "reports syntax errors" {
   assert calculate("(1 + 2") == Err("expected ')'")
   assert calculate("1 +") == Err("unexpected end of input")
+  assert calculate("") == Err("unexpected end of input")
+  assert calculate("   ") == Err("unexpected end of input")
+  assert calculate(".") == Err("expected a number")
+  assert calculate("1 + .") == Err("expected a number")
+  assert calculate("()") == Err("unexpected character: )")
+  assert calculate("1 + 2)") == Err("unexpected character: )")
+  assert calculate("1 2") == Err("unexpected character: 2")
+  assert calculate("1.2.3") == Err("unexpected character: .")
+  assert calculate("$") == Err("unexpected character: $")
+  assert calculate("1 + $") == Err("unexpected character: $")
   assert calculate("2 $ 3") == Err("unexpected character: $")
 }
