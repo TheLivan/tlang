@@ -2,12 +2,17 @@ package com.thelivan.tlang.cli;
 
 import com.google.gson.JsonObject;
 import com.thelivan.tlang.SourceContext;
+import com.thelivan.tlang.SymbolReplacer;
+import com.thelivan.tlang.SymbolSelector;
 import com.thelivan.tlang.Tlang;
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.Severity;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.PrintWriter;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -25,6 +30,7 @@ public final class Main {
   static final int EXIT_ERROR = 1;
   static final int EXIT_USAGE = 2;
 
+  private final InputStream in;
   private final PrintStream out;
   private final PrintStream err;
 
@@ -37,20 +43,21 @@ public final class Main {
       description = "Show this help.")
   boolean help;
 
-  private Main(PrintStream out, PrintStream err) {
+  private Main(InputStream in, PrintStream out, PrintStream err) {
+    this.in = in;
     this.out = out;
     this.err = err;
   }
 
   public static void main(String[] args) {
-    int status = run(args, System.out, System.err);
+    int status = run(args, System.in, System.out, System.err);
     if (status != EXIT_OK) {
       System.exit(status);
     }
   }
 
-  static int run(String[] args, PrintStream out, PrintStream err) {
-    return new CommandLine(new Main(out, err))
+  static int run(String[] args, InputStream in, PrintStream out, PrintStream err) {
+    return new CommandLine(new Main(in, out, err))
         .setExpandAtFiles(false)
         .setOut(new PrintWriter(out, true))
         .setErr(new PrintWriter(err, true))
@@ -79,13 +86,14 @@ public final class Main {
       throws IOException {
     long start = System.nanoTime();
     var diagnostics = Tlang.check(file);
-    if (json) {
-      boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Severity.ERROR);
-      out.println(
-          JsonRenderer.renderCheck(ok, (System.nanoTime() - start) / 1_000_000L, diagnostics));
-      return ok ? EXIT_OK : EXIT_ERROR;
-    }
-    return report(diagnostics);
+    return json ? jsonReport(diagnostics, start) : report(diagnostics);
+  }
+
+  private int jsonReport(List<Diagnostic> diagnostics, long start) {
+    boolean ok = diagnostics.stream().noneMatch(d -> d.severity() == Severity.ERROR);
+    out.println(
+        JsonRenderer.renderCheck(ok, (System.nanoTime() - start) / 1_000_000L, diagnostics));
+    return ok ? EXIT_OK : EXIT_ERROR;
   }
 
   @Command(description = "Show types, constants and function signatures without bodies.")
@@ -110,15 +118,35 @@ public final class Main {
           int depth,
       @Option(names = "--json", description = "Print structured source context.") boolean json)
       throws IOException {
-    if (depth < 0
-        || !selector.matches(
-            "[a-z_][a-zA-Z0-9_]*(?:[.][a-z_][a-zA-Z0-9_]*)*::[a-zA-Z_][a-zA-Z0-9_]*")) {
-      throw new CommandLine.ParameterException(
-          spec.commandLine().getParseResult().subcommand().commandSpec().commandLine(),
-          "Expected module::symbol and a non-negative --depth");
+    if (depth < 0 || !SymbolSelector.isValid(selector)) {
+      throw usageError("Expected module::symbol and a non-negative --depth");
     }
     long start = System.nanoTime();
     return context(SourceContext.slice(file, selector, depth), json, false, start);
+  }
+
+  @Command(description = "Atomically replace one top-level declaration and print JSON diagnostics.")
+  int replace(
+      @Parameters(index = "0", paramLabel = "<module::symbol>") String selector,
+      @Parameters(index = "1", paramLabel = "<path>") Path file,
+      @Option(
+              names = "--stdin",
+              required = true,
+              description = "Read a complete UTF-8 declaration from stdin.")
+          boolean stdin)
+      throws IOException {
+    if (!stdin || !SymbolSelector.isValid(selector)) {
+      throw usageError("Expected module::symbol and --stdin");
+    }
+    long start = System.nanoTime();
+    String input =
+        StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(in.readAllBytes())).toString();
+    return jsonReport(SymbolReplacer.replace(file, selector, input), start);
+  }
+
+  private CommandLine.ParameterException usageError(String message) {
+    return new CommandLine.ParameterException(
+        spec.commandLine().getParseResult().subcommand().commandSpec().commandLine(), message);
   }
 
   private int context(SourceContext context, boolean json, boolean compact, long start) {
@@ -182,8 +210,7 @@ public final class Main {
       var subArgs = sub.originalArgs();
       int separator = subArgs.indexOf("--");
       if (separator <= 0 || !subArgs.subList(separator + 1, subArgs.size()).equals(args)) {
-        throw new CommandLine.ParameterException(
-            sub.commandSpec().commandLine(), "Place program arguments after --");
+        throw usageError("Place program arguments after --");
       }
     }
     Path output = Files.createTempDirectory("tlang-run-");
@@ -222,9 +249,7 @@ public final class Main {
         if (!json) {
           return report(diagnostics);
         }
-        out.println(
-            JsonRenderer.renderCheck(false, (System.nanoTime() - start) / 1_000_000L, diagnostics));
-        return EXIT_ERROR;
+        return jsonReport(diagnostics, start);
       }
       var result = Runner.tests(output, filter, json ? err : out);
       int failed = result.getAsJsonArray("failures").size();

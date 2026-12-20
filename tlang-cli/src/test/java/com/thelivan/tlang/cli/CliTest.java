@@ -10,6 +10,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -73,15 +74,20 @@ class CliTest {
   private record RunResult(int exitCode, String stdout, String stderr) {}
 
   private static RunResult invoke(String... args) {
+    return invokeWithStdin("", args);
+  }
+
+  private static RunResult invokeWithStdin(String stdin, String... args) {
     String executable = System.getProperty("tlang.executable");
     if (executable != null) {
-      return assertDoesNotThrow(() -> invokeNative(executable, args));
+      return assertDoesNotThrow(() -> invokeNative(executable, stdin, args));
     }
     var outBytes = new ByteArrayOutputStream();
     var errBytes = new ByteArrayOutputStream();
     try (var out = new PrintStream(outBytes, true, StandardCharsets.UTF_8);
         var err = new PrintStream(errBytes, true, StandardCharsets.UTF_8)) {
-      int code = Main.run(args, out, err);
+      var in = new ByteArrayInputStream(stdin.getBytes(StandardCharsets.UTF_8));
+      int code = Main.run(args, in, out, err);
       return new RunResult(
           code,
           outBytes.toString(StandardCharsets.UTF_8),
@@ -89,7 +95,7 @@ class CliTest {
     }
   }
 
-  private static RunResult invokeNative(String executable, String... args)
+  private static RunResult invokeNative(String executable, String stdin, String... args)
       throws IOException, InterruptedException {
     var command = new ProcessBuilder(executable);
     command.command().addAll(List.of(args));
@@ -106,7 +112,14 @@ class CliTest {
     }
     Path stdout = Files.createTempFile(logs, "out", ".txt");
     Path stderr = Files.createTempFile(logs, "err", ".txt");
-    var process = command.redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+    Path input = Files.createTempFile(logs, "in", ".txt");
+    Files.writeString(input, stdin, StandardCharsets.UTF_8);
+    var process =
+        command
+            .redirectInput(input.toFile())
+            .redirectOutput(stdout.toFile())
+            .redirectError(stderr.toFile())
+            .start();
     return new RunResult(process.waitFor(), Files.readString(stdout), Files.readString(stderr));
   }
 
@@ -559,7 +572,7 @@ class CliTest {
     var root = invoke("--help");
     assertEquals(Main.EXIT_OK, root.exitCode());
     assertTrue(root.stdout().contains("Commands:"));
-    for (String command : List.of("build", "check", "run", "test", "outline", "slice")) {
+    for (String command : List.of("build", "check", "run", "test", "outline", "slice", "replace")) {
       var result = invoke(command, "--help");
       assertEquals(Main.EXIT_OK, result.exitCode());
       assertTrue(result.stdout().contains("Usage: tlang " + command));
@@ -567,6 +580,9 @@ class CliTest {
       if (command.equals("outline") || command.equals("slice")) {
         assertTrue(result.stdout().contains(command.equals("outline") ? "--compact" : "--depth"));
         assertTrue(result.stdout().contains("--json"));
+      }
+      if (command.equals("replace")) {
+        assertTrue(result.stdout().contains("--stdin"));
       }
       if (command.equals("test")) {
         assertTrue(result.stdout().contains("--filter"));
@@ -774,7 +790,12 @@ class CliTest {
         List.of("test", "--filter"),
         List.of("test", "--unknown", "demo.tl"),
         List.of("test", "--json", "--json", "demo.tl"),
-        List.of("test", "a.tl", "b.tl"));
+        List.of("test", "a.tl", "b.tl"),
+        List.of("replace"),
+        List.of("replace", "demo::answer", "demo.tl"),
+        List.of("replace", "demo", "--stdin", "demo.tl"),
+        List.of("replace", "demo::answer", "--stdin"),
+        List.of("replace", "demo::answer", "--stdin", "a.tl", "b.tl"));
   }
 
   @ParameterizedTest
@@ -1024,6 +1045,75 @@ class CliTest {
     var error = root.getAsJsonArray("diagnostics").get(0).getAsJsonObject();
     assertEquals("E101_UNKNOWN_SYMBOL", error.get("code").getAsString());
     assertEquals("total", error.getAsJsonArray("candidates").get(0).getAsString());
+  }
+
+  private static JsonObject replaceReport(RunResult result, boolean ok) {
+    assertEquals(ok ? Main.EXIT_OK : Main.EXIT_ERROR, result.exitCode(), result.stderr());
+    assertEquals("", result.stderr());
+    var root = JsonParser.parseString(result.stdout()).getAsJsonObject();
+    assertEquals(Set.of("ok", "durationMs", "diagnostics"), root.keySet());
+    assertEquals(ok, root.get("ok").getAsBoolean());
+    assertTrue(root.get("durationMs").getAsLong() >= 0);
+    return root;
+  }
+
+  private static RunResult replace(String stdin, String selector, Path path) {
+    return invokeWithStdin(stdin, "replace", selector, "--stdin", path.toString());
+  }
+
+  @Test
+  void replaceEditsFileAndDirectoryPreservingSurroundingText(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("demo.tl");
+    String before = "module demo\n// keep before\n\n";
+    String after = "\n\n// keep after\nfn helper() -> Int { 2 }\n";
+    Files.writeString(file, before + "pub fn answer() -> Int { 1 }" + after);
+    String replacement = "pub fn answer() -> Int { 42 }";
+    var fileRoot = replaceReport(replace(replacement, "demo::answer", file), true);
+
+    assertEquals(0, fileRoot.getAsJsonArray("diagnostics").size());
+    assertEquals(before + replacement + after, Files.readString(file));
+
+    Path project = dir.resolve("project");
+    writeOutlineProject(project);
+    String vat = "pub fn vat(n: Int) -> Int { n + 7 }";
+    var dirRoot = replaceReport(replace(vat, "shop.rates::vat", project), true);
+
+    assertEquals(0, dirRoot.getAsJsonArray("diagnostics").size());
+    assertEquals(
+        RATES_SOURCE.replace("n + 444444", "n + 7"),
+        Files.readString(project.resolve("shop/rates.tl")));
+    assertEquals(INVENTORY_SOURCE, Files.readString(project.resolve("shop/inventory.tl")));
+  }
+
+  @Test
+  void replaceRejectsInvalidInputWithoutWritingFile(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("demo.tl");
+    String original = "module demo\npub fn answer() -> Int { 1 }\n";
+    Files.writeString(file, original);
+    for (String input :
+        List.of(
+            "pub fn answer() -> Int {",
+            "pub fn other() -> Int { 2 }",
+            "pub fn answer() -> Int { 2 }\nfn extra() -> Int { 3 }")) {
+      var root = replaceReport(replace(input, "demo::answer", file), false);
+      var error = root.getAsJsonArray("diagnostics").get(0).getAsJsonObject();
+      assertEquals("E004_SYNTAX_ERROR", error.get("code").getAsString());
+      assertEquals("<stdin>", error.get("file").getAsString());
+      assertEquals(original, Files.readString(file));
+    }
+  }
+
+  @Test
+  void replaceUnknownSelectorReportsE101WithoutWriting(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("demo.tl");
+    String original = "module demo\npub fn answer() -> Int { 1 }\n";
+    Files.writeString(file, original);
+    var root =
+        replaceReport(replace("pub fn missing() -> Int { 2 }", "demo::missing", file), false);
+
+    var error = root.getAsJsonArray("diagnostics").get(0).getAsJsonObject();
+    assertEquals("E101_UNKNOWN_SYMBOL", error.get("code").getAsString());
+    assertEquals(original, Files.readString(file));
   }
 
   private static void writeOutlineProject(Path root) throws IOException {
