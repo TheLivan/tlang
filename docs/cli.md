@@ -40,6 +40,31 @@ By default (`--depth 0`), a dependency appears as a signature with its contracts
 
 Both commands check the whole input in memory. They produce excerpts for reading and never write files. With `--json`, a successful report contains `ok` and `modules`. Each module carries its `name`, `file`, `imports`, `declarations` and `tests`. Entries have a name, a one-based start line and a source excerpt. Declarations also have a `kind` (`record`, `enum`, `let` or `fn`). Warnings appear in `diagnostics`. Errors use the same report as `check --json`.
 
+## Replacing one declaration
+
+Use `tlang replace <module::symbol> --stdin <path>` to edit a file or a module under a source root. Send one complete UTF-8 declaration with the same name, including any `pub`, `io` and contracts you want to keep. Functions, records, enums and module constants are supported.
+
+Try this on a temporary copy of the quantity example. The new function accepts numbers with surrounding spaces.
+
+```sh
+work=$(mktemp -d)
+cp examples/quantity.tl "$work/quantity.tl"
+tlang replace quantity::describe --stdin "$work" <<'TL'
+fn describe(input: Str) -> Str {
+  match str.parseInt(str.trim(input)) {
+    Ok(n) -> "Quantity: ${n}"
+    Err(_) -> "Expected a whole number"
+  }
+}
+TL
+tlang check --json "$work"
+tlang test "$work"
+```
+
+The command parses the replacement, the original file and the edited file before committing the change with an atomic rename. It preserves text outside the original declaration, including comments and line endings. Only text from the first through the last token of the supplied declaration is inserted. New lines follow the file's line ending style. A missing or ambiguous target, invalid syntax, or a failed atomic move leaves the original intact.
+
+The command prints JSON with `ok`, `durationMs` and `diagnostics` by default. Errors in the replacement refer to `<stdin>`. A successful edit confirms syntax only. Run `check` and `test` on the source root to verify types and behavior across modules.
+
 ## Running tests
 
 ```sh
@@ -108,7 +133,7 @@ The module `billing.pricing` becomes class `pricing` in package `billing`. Publi
 
 ## Native CLI
 
-The native executable runs `check`, `outline`, `slice` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
+The native executable runs `check`, `outline`, `slice`, `replace` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
 
 ```sh
 ./gradlew :tlang-cli:nativeCompile

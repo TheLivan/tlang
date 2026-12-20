@@ -143,4 +143,4 @@ test "calculates order total" {
 
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Lambdas (`list.map`/`filter`/`fold`), user-defined generics, `replace`/`fmt`, and calls into arbitrary Java code are still pending.
+The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features and commands. Lambdas (`list.map`/`filter`/`fold`), user-defined generics, `fmt`, and calls into arbitrary Java code are still pending.
