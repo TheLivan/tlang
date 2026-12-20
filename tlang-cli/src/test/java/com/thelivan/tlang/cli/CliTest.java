@@ -315,6 +315,59 @@ class CliTest {
   }
 
   @Test
+  void reportsFailedContractsAtTheClauseIncludingEarlyExits(@TempDir Path dir) throws IOException {
+    var file = dir.resolve("bounds.tl");
+    Files.writeString(
+        file,
+        """
+        module bounds
+        fn bounded(n: Int) -> Int
+          requires n >= 0
+          requires n < 10
+          ensures result >= 0
+          ensures result < 10
+        {
+          if n == 0 { return -1 }
+          n + 1
+        }
+        fn unwrap(x: Option[Int]) -> Option[Int]
+          ensures result != None
+        { Some(x?) }
+        fn parse(x: Result[Int, Str]) -> Result[Int, Str]
+          ensures match result {
+            Ok(_) -> true
+            Err(_) -> false
+          }
+        { Ok(x?) }
+        test "pre" { let _ = bounded(10) }
+        test "early" { let _ = bounded(0) }
+        test "tail" { let _ = bounded(9) }
+        test "none" { let _ = unwrap(None) }
+        test "err" { let _ = parse(Err("bad")) }
+        test "ok" { assert bounded(1) == 2 }
+        """);
+    var failures =
+        testReport(invoke("test", "--json", file.toString()), 1, 5).getAsJsonArray("failures");
+    int[] lines = {4, 5, 6, 12, 15};
+    for (int i = 0; i < lines.length; i++) {
+      var failure = failures.get(i).getAsJsonObject();
+      assertEquals("CONTRACT_VIOLATION", failure.get("kind").getAsString());
+      assertEquals(file.toString(), failure.get("file").getAsString());
+      assertEquals(lines[i], failure.get("line").getAsInt());
+      assertFalse(failure.has("left"));
+      assertFalse(failure.has("right"));
+    }
+    assertEquals("n < 10", failures.get(0).getAsJsonObject().get("expression").getAsString());
+    assertEquals(
+        "Postcondition failed: result >= 0",
+        failures.get(1).getAsJsonObject().get("message").getAsString());
+    var human = invoke("test", "--filter", "bounds::pre", file.toString());
+    assertEquals(Main.EXIT_ERROR, human.exitCode());
+    assertTrue(human.stdout().contains("Precondition failed: n < 10"));
+    assertFalse(human.stdout().contains("assert "));
+  }
+
+  @Test
   void catchesPanicsAndDivisionByZeroSoLaterTestsRun(@TempDir Path tempDir) throws IOException {
     Path file = tempDir.resolve("crashes.tl");
     Files.writeString(

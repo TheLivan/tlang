@@ -107,8 +107,10 @@ final class SuiteRunner {
       result.addProperty("file", panic.file());
       result.addProperty("line", panic.line());
       result.addProperty("expression", panic.expression());
-      result.addProperty("left", panic.left());
-      result.addProperty("right", panic.right());
+      if (panic.kind().equals("ASSERTION_FAILED")) {
+        result.addProperty("left", panic.left());
+        result.addProperty("right", panic.right());
+      }
       if (!panic.getMessage().equals("Assertion failed: " + panic.expression())) {
         result.addProperty("message", panic.getMessage());
       }

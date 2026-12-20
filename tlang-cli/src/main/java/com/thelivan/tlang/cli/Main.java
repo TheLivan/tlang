@@ -192,7 +192,7 @@ public final class Main {
     if (failure.has("message")) {
       out.println("  " + failure.get("message").getAsString());
     }
-    if (failure.has("expression")) {
+    if (failure.get("kind").getAsString().equals("ASSERTION_FAILED")) {
       out.println("  assert " + failure.get("expression").getAsString());
       if (failure.has("diff")) {
         var diff = failure.getAsJsonObject("diff");
