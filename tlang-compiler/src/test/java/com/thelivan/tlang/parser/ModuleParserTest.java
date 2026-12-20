@@ -753,4 +753,82 @@ class ModuleParserTest {
     Parser.parseModule("bad.tl", "module m\nfn f() { 1; }\n", bag);
     assertEquals(ErrorCode.E003_SEMICOLON_FORBIDDEN, bag.diagnostics().getFirst().code());
   }
+
+  // ---- standalone declarations ----
+
+  private static Declaration parseDecl(String source) {
+    var bag = new DiagnosticBag();
+    var decl = Parser.parseDeclaration("decl.tl", source, bag);
+    assertTrue(bag.diagnostics().isEmpty(), () -> bag.diagnostics().toString());
+    return decl.orElseThrow();
+  }
+
+  @Test
+  void parsesStandaloneDeclarationsWithCommentsAndTrueSpans() {
+    var fn =
+        assertInstanceOf(
+            Declaration.Function.class,
+            parseDecl(
+                """
+                // leading comment
+
+                pub io fn clamp(x: Int) -> Int
+                  requires x >= 0
+                  ensures result >= 0
+                {
+                  x
+                }
+                /* trailing */
+
+                """));
+    assertTrue(fn.exported());
+    assertTrue(fn.io());
+    assertEquals("clamp", fn.name().value());
+    assertEquals(new Span(3, 11, 3, 16), fn.name().span());
+    assertEquals(new Span(4, 12, 4, 18), fn.requires().getFirst().span());
+    assertEquals(new Span(5, 11, 5, 22), fn.ensures().getFirst().span());
+    assertEquals(new Span(3, 1, 8, 2), fn.span());
+
+    assertInstanceOf(Declaration.Struct.class, parseDecl("pub record Point { x: Int }"));
+    assertInstanceOf(Declaration.Sum.class, parseDecl("enum Color { Red }"));
+    assertInstanceOf(Declaration.Const.class, parseDecl("pub let LIMIT: Int = 10"));
+  }
+
+  @Test
+  void rejectsNonDeclarationsAndTrailingTokensAtTheirOriginalPositions() {
+    invalidDeclaration("", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 1, 1, 1));
+    invalidDeclaration(
+        "// comment\n\n/* block */\n", ErrorCode.E004_SYNTAX_ERROR, new Span(4, 1, 4, 1));
+    invalidDeclaration("module app\nfn f() {}", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 1, 1, 7));
+    invalidDeclaration("import std.io", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 1, 1, 7));
+    invalidDeclaration("test \"t\" {}", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 1, 1, 5));
+    invalidDeclaration("io test \"t\" {}", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 4, 1, 8));
+    invalidDeclaration("fn a() {}\n\nfn b() {}", ErrorCode.E004_SYNTAX_ERROR, new Span(3, 1, 3, 3));
+    invalidDeclaration(
+        "fn a() { 1 } fn b() {}", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 14, 1, 16));
+    invalidDeclaration("let X: Int = 1 extra", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 16, 1, 21));
+  }
+
+  @Test
+  void standaloneDeclarationRetainsLexicalAndRecoveredErrors() {
+    invalidDeclaration("fn f() { 1; }", ErrorCode.E003_SEMICOLON_FORBIDDEN, new Span(1, 11, 1, 12));
+    invalidDeclaration(
+        "fn f() -> Str { \"\\q\" }", ErrorCode.E001_UNEXPECTED_CHAR, new Span(1, 18, 1, 20));
+    invalidDeclaration("fn f() { 1 }\n;", ErrorCode.E003_SEMICOLON_FORBIDDEN, new Span(2, 1, 2, 2));
+    invalidDeclaration("record Bad { x Int }", ErrorCode.E004_SYNTAX_ERROR, new Span(1, 16, 1, 19));
+
+    var bag = new DiagnosticBag();
+    assertTrue(Parser.parseDeclaration("decl.tl", "fn a() {}\nfn b() { 2; }", bag).isEmpty());
+    assertEquals(2, bag.diagnostics().size());
+    assertEquals(ErrorCode.E004_SYNTAX_ERROR, bag.diagnostics().getFirst().code());
+    assertEquals(ErrorCode.E003_SEMICOLON_FORBIDDEN, bag.diagnostics().getLast().code());
+  }
+
+  private static void invalidDeclaration(String source, ErrorCode code, Span span) {
+    var bag = new DiagnosticBag();
+    assertTrue(Parser.parseDeclaration("decl.tl", source, bag).isEmpty(), source);
+    assertEquals(1, bag.diagnostics().size(), () -> bag.diagnostics().toString());
+    assertEquals(code, bag.diagnostics().getFirst().code(), source);
+    assertEquals(span, bag.diagnostics().getFirst().span(), source);
+  }
 }

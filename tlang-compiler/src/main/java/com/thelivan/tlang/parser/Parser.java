@@ -50,7 +50,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
-/** Parses one expression (including the end of input) or one source module. */
+/** Parses one expression, one declaration, or one source module. */
 public final class Parser {
   public record Result(Expression expression, List<Diagnostic> diagnostics) {
     public Result {
@@ -125,6 +125,19 @@ public final class Parser {
     Objects.requireNonNull(source);
     Objects.requireNonNull(diagnostics);
     return new Parser(file, source, diagnostics).parseFile();
+  }
+
+  /**
+   * Parses one standalone top-level declaration; syntax errors (E004) are added to {@code
+   * diagnostics}.
+   */
+  public static Optional<Declaration> parseDeclaration(
+      String file, String source, DiagnosticBag diagnostics) {
+    Objects.requireNonNull(file);
+    Objects.requireNonNull(source);
+    Objects.requireNonNull(diagnostics);
+    int diagnosticsBefore = diagnostics.diagnostics().size();
+    return new Parser(file, source, diagnostics).parseSingleDeclaration(diagnosticsBefore);
   }
 
   private Result parseInput() {
@@ -663,7 +676,7 @@ public final class Parser {
         importDecl().ifPresent(imports::add);
       } else {
         importing = false;
-        topDeclaration(declarations, tests);
+        declaration(true, tests).ifPresent(declarations::add);
       }
       endOfDeclaration(errors);
       if (consumed == before && current.kind() != TokenKind.EOF) {
@@ -773,7 +786,26 @@ public final class Parser {
     return current.kind() == TokenKind.IDENT || current.kind() == TokenKind.IO;
   }
 
-  private void topDeclaration(List<Declaration> declarations, List<TestDecl> tests) {
+  private Optional<Declaration> parseSingleDeclaration(int diagnosticsBefore) {
+    skipLineBreaks();
+    Optional<Declaration> parsed = declaration(false, List.of());
+    if (parsed.isPresent() && reported == 0) {
+      skipLineBreaks();
+      if (current.kind() != TokenKind.EOF) {
+        expect("EOF");
+      }
+    }
+    // Finish lexing so lexical diagnostics after rejected or trailing tokens are retained.
+    while (current.kind() != TokenKind.EOF) {
+      advance();
+    }
+    if (reported > 0 || diagnostics.diagnostics().size() > diagnosticsBefore) {
+      return Optional.empty();
+    }
+    return parsed;
+  }
+
+  private Optional<Declaration> declaration(boolean allowTests, List<TestDecl> tests) {
     Span start = current.span();
     boolean exported = current.kind() == TokenKind.PUB;
     if (exported) {
@@ -783,20 +815,26 @@ public final class Parser {
     if (io) {
       advance();
     }
-    if (!exported && current.kind() == TokenKind.TEST) {
+    if (allowTests && !exported && current.kind() == TokenKind.TEST) {
       testDecl(io, start).ifPresent(tests::add);
-    } else if (current.kind() == TokenKind.FN) {
-      function(exported, io, start).ifPresent(declarations::add);
-    } else if (io) {
-      expect(exported ? "fn" : "fn or test");
-    } else {
-      switch (current.kind()) {
-        case RECORD -> record(exported, start).ifPresent(declarations::add);
-        case ENUM -> enumeration(exported, start).ifPresent(declarations::add);
-        case LET -> constant(exported, start).ifPresent(declarations::add);
-        default -> expect("declaration");
-      }
+      return Optional.empty();
     }
+    if (current.kind() == TokenKind.FN) {
+      return function(exported, io, start);
+    }
+    if (io) {
+      expect(!allowTests || exported ? "fn" : "fn or test");
+      return Optional.empty();
+    }
+    return switch (current.kind()) {
+      case RECORD -> record(exported, start);
+      case ENUM -> enumeration(exported, start);
+      case LET -> constant(exported, start);
+      default -> {
+        expect("declaration");
+        yield Optional.empty();
+      }
+    };
   }
 
   private Optional<TestDecl> testDecl(boolean io, Span start) {
