@@ -24,6 +24,22 @@ tlang build examples/quantity.tl -o build/quantity
 
 The CLI exits with 0 for success, 1 for compilation or I/O errors and 2 for invalid arguments. A launched program can also return its own exit code.
 
+## Inspecting source
+
+Use `outline` to see the modules in a file or directory. It lists imports, record fields, enum variants, constant types, function signatures with contracts and test names. It includes private declarations and omits initializers and function and test bodies. `--compact` puts each declaration on one line. The compact view uses `|` to separate variants or lines within a contract.
+
+```sh
+tlang outline --compact examples/quantity.tl
+tlang slice quantity::describe examples/quantity.tl
+tlang slice billing.pricing::total --depth 1 --json tlang-cli/src/demo
+```
+
+Use `slice` with a top-level name in the form `module::symbol`. The output includes the full declaration, referenced types, dependency signatures and tests that directly reference the symbol, even across modules. For example, the slice of `quantity::describe` includes both tests and the `std.str` import. It leaves out `main` and `std.io`.
+
+By default (`--depth 0`), a dependency appears as a signature with its contracts. Each additional level expands one more layer of function bodies and constant initializers. For example, `--depth 1` on `billing.pricing::total` shows how `amount` handles a negative discount. Recursive references never duplicate declarations. Standard library calls are represented by their imports.
+
+Both commands check the whole input in memory. They produce excerpts for reading and never write files. With `--json`, a successful report contains `ok` and `modules`. Each module carries its `name`, `file`, `imports`, `declarations` and `tests`. Entries have a name, a one-based start line and a source excerpt. Declarations also have a `kind` (`record`, `enum`, `let` or `fn`). Warnings appear in `diagnostics`. Errors use the same report as `check --json`.
+
 ## Running tests
 
 ```sh
@@ -92,7 +108,7 @@ The module `billing.pricing` becomes class `pricing` in package `billing`. Publi
 
 ## Native CLI
 
-The native executable runs `check` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
+The native executable runs `check`, `outline`, `slice` and `--help` without a JDK. To build it, keep JDK 21 available to Gradle, install the C toolchain for your platform and set `GRAALVM_HOME` to a [GraalVM Community 25](https://github.com/graalvm/graalvm-ce-builds/releases) JDK with Native Image.
 
 ```sh
 ./gradlew :tlang-cli:nativeCompile

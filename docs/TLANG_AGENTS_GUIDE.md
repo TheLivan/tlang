@@ -107,7 +107,7 @@ io test "can call io fn" {
 - `std.math`: `abs`, `min`, `max`, `toFloat`, `toInt`, `divSafe(a, b) -> Option[Int]`, `wrappingAdd`, `wrappingSub`, `wrappingMul`
 
 ## 4. Agent Workflow Loop
-1. **Minimize context:** run `tlang outline --compact src/` for project overview, or `tlang slice <mod::sym>` before editing a specific function.
+1. **Minimize context:** run `tlang outline --compact src/` for project overview, or `tlang slice <mod::sym> src/` for a declaration, its dependencies and direct tests. Add `--depth 1` for direct callees' bodies.
 2. **Edit atomically:** prefer `tlang replace <mod::sym> --stdin` for single-declaration edits (zero line-number drift).
 3. **Verify fast (<200ms):** run `tlang check --json src/` and apply `suggestedFixes` until `ok: true`.
 4. **Test with diffs:** run `tlang test --json src/` — inspect Power-Assert `left`/`right`/`diff` on failure.
