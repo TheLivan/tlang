@@ -29,6 +29,9 @@ class CliTest {
   @TempDir static Path logs;
 
   private static final String VALID_SOURCE = "module demo\npub fn answer() -> Int { 42 }\n";
+  private static final String UNFORMATTED_SOURCE = "module demo\nfn  f( x:Int )->Int{x+1}";
+  private static final String FORMATTED_SOURCE =
+      "module demo\n\nfn f(x: Int) -> Int {\n  x + 1\n}\n";
   private static final String INVALID_LEXER_SOURCE =
       "module demo\npub fn answer() -> Int { 42; }\n";
   private static final String RATES_SOURCE =
@@ -572,11 +575,15 @@ class CliTest {
     var root = invoke("--help");
     assertEquals(Main.EXIT_OK, root.exitCode());
     assertTrue(root.stdout().contains("Commands:"));
-    for (String command : List.of("build", "check", "run", "test", "outline", "slice", "replace")) {
+    for (String command :
+        List.of("build", "check", "run", "test", "fmt", "outline", "slice", "replace")) {
       var result = invoke(command, "--help");
       assertEquals(Main.EXIT_OK, result.exitCode());
       assertTrue(result.stdout().contains("Usage: tlang " + command));
       assertEquals("", result.stderr());
+      if (command.equals("fmt")) {
+        assertTrue(result.stdout().contains("--check"));
+      }
       if (command.equals("outline") || command.equals("slice")) {
         assertTrue(result.stdout().contains(command.equals("outline") ? "--compact" : "--depth"));
         assertTrue(result.stdout().contains("--json"));
@@ -795,7 +802,11 @@ class CliTest {
         List.of("replace", "demo::answer", "demo.tl"),
         List.of("replace", "demo", "--stdin", "demo.tl"),
         List.of("replace", "demo::answer", "--stdin"),
-        List.of("replace", "demo::answer", "--stdin", "a.tl", "b.tl"));
+        List.of("replace", "demo::answer", "--stdin", "a.tl", "b.tl"),
+        List.of("fmt"),
+        List.of("fmt", "--check"),
+        List.of("fmt", "--unknown", "demo.tl"),
+        List.of("fmt", "a.tl", "b.tl"));
   }
 
   @ParameterizedTest
@@ -1114,6 +1125,109 @@ class CliTest {
     var error = root.getAsJsonArray("diagnostics").get(0).getAsJsonObject();
     assertEquals("E101_UNKNOWN_SYMBOL", error.get("code").getAsString());
     assertEquals(original, Files.readString(file));
+  }
+
+  @Test
+  void fmtRewritesFileAndSecondRunIsSilent(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("demo.tl");
+    Files.writeString(file, UNFORMATTED_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult first = invoke("fmt", file.toString());
+
+    assertEquals(Main.EXIT_OK, first.exitCode(), first.stderr());
+    assertEquals("", first.stderr());
+    assertEquals(List.of(file.toString()), first.stdout().lines().toList());
+    assertEquals(FORMATTED_SOURCE, Files.readString(file));
+
+    RunResult second = invoke("fmt", file.toString());
+
+    assertEquals(Main.EXIT_OK, second.exitCode(), second.stderr());
+    assertEquals("", second.stdout());
+    assertEquals("", second.stderr());
+    assertEquals(FORMATTED_SOURCE, Files.readString(file));
+  }
+
+  @Test
+  void fmtCheckReportsDirtyPathWithoutWritingAndIsSilentWhenClean(@TempDir Path dir)
+      throws IOException {
+    Path file = dir.resolve("demo.tl");
+    Files.writeString(file, UNFORMATTED_SOURCE, StandardCharsets.UTF_8);
+
+    RunResult dirty = invoke("fmt", "--check", file.toString());
+
+    assertEquals(Main.EXIT_ERROR, dirty.exitCode());
+    assertEquals(List.of(file.toString()), dirty.stdout().lines().toList());
+    assertEquals("", dirty.stderr());
+    assertEquals(UNFORMATTED_SOURCE, Files.readString(file));
+
+    Files.writeString(file, FORMATTED_SOURCE, StandardCharsets.UTF_8);
+    RunResult clean = invoke("fmt", "--check", file.toString());
+
+    assertEquals(Main.EXIT_OK, clean.exitCode());
+    assertEquals("", clean.stdout());
+    assertEquals("", clean.stderr());
+    assertEquals(FORMATTED_SOURCE, Files.readString(file));
+  }
+
+  @Test
+  void fmtDirectoryIsRecursiveSortedAndSkipsNonTlFiles(@TempDir Path dir) throws IOException {
+    writeModule(dir, "alpha.tl", UNFORMATTED_SOURCE);
+    writeModule(dir, "nested/beta.tl", UNFORMATTED_SOURCE);
+    writeModule(dir, "zeta.tl", UNFORMATTED_SOURCE);
+    writeModule(dir, "notes.txt", UNFORMATTED_SOURCE);
+    List<String> dirty =
+        List.of(
+            dir.resolve("alpha.tl").toString(),
+            dir.resolve("nested/beta.tl").toString(),
+            dir.resolve("zeta.tl").toString());
+
+    RunResult check = invoke("fmt", "--check", dir.toString());
+
+    assertEquals(Main.EXIT_ERROR, check.exitCode());
+    assertEquals(dirty, check.stdout().lines().toList());
+    assertEquals("", check.stderr());
+    assertEquals(UNFORMATTED_SOURCE, Files.readString(dir.resolve("alpha.tl")));
+    assertEquals(UNFORMATTED_SOURCE, Files.readString(dir.resolve("nested/beta.tl")));
+    assertEquals(UNFORMATTED_SOURCE, Files.readString(dir.resolve("zeta.tl")));
+
+    RunResult result = invoke("fmt", dir.toString());
+
+    assertEquals(Main.EXIT_OK, result.exitCode(), result.stderr());
+    assertEquals("", result.stderr());
+    assertEquals(dirty, result.stdout().lines().toList());
+    assertEquals(FORMATTED_SOURCE, Files.readString(dir.resolve("alpha.tl")));
+    assertEquals(FORMATTED_SOURCE, Files.readString(dir.resolve("nested/beta.tl")));
+    assertEquals(FORMATTED_SOURCE, Files.readString(dir.resolve("zeta.tl")));
+    assertEquals(UNFORMATTED_SOURCE, Files.readString(dir.resolve("notes.txt")));
+  }
+
+  @Test
+  void fmtSyntaxErrorPrintsDiagnosticsAndDoesNotWriteAnyFile(@TempDir Path dir) throws IOException {
+    Path bad = dir.resolve("z.tl");
+    Files.writeString(bad, INVALID_LEXER_SOURCE, StandardCharsets.UTF_8);
+    for (List<String> args :
+        List.of(List.of("fmt", bad.toString()), List.of("fmt", "--check", bad.toString()))) {
+      RunResult single = invoke(args.toArray(String[]::new));
+
+      assertEquals(Main.EXIT_ERROR, single.exitCode());
+      assertEquals("", single.stdout());
+      assertTrue(single.stderr().contains("E003_SEMICOLON_FORBIDDEN"), single.stderr());
+      assertTrue(single.stderr().contains(bad.toString()), single.stderr());
+      assertFalse(single.stderr().contains("\tat "));
+      assertEquals(INVALID_LEXER_SOURCE, Files.readString(bad));
+    }
+
+    Path good = dir.resolve("a.tl");
+    Files.writeString(good, UNFORMATTED_SOURCE, StandardCharsets.UTF_8);
+    RunResult result = invoke("fmt", dir.toString());
+
+    assertEquals(Main.EXIT_ERROR, result.exitCode());
+    assertEquals("", result.stdout());
+    assertTrue(result.stderr().contains("E003_SEMICOLON_FORBIDDEN"), result.stderr());
+    assertTrue(result.stderr().contains(bad.toString()), result.stderr());
+    assertFalse(result.stderr().contains("\tat "));
+    assertEquals(UNFORMATTED_SOURCE, Files.readString(good));
+    assertEquals(INVALID_LEXER_SOURCE, Files.readString(bad));
   }
 
   private static void writeOutlineProject(Path root) throws IOException {

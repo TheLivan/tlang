@@ -2,6 +2,7 @@ package com.thelivan.tlang.cli;
 
 import com.google.gson.JsonObject;
 import com.thelivan.tlang.SourceContext;
+import com.thelivan.tlang.SourceFormatter;
 import com.thelivan.tlang.SymbolReplacer;
 import com.thelivan.tlang.SymbolSelector;
 import com.thelivan.tlang.Tlang;
@@ -24,7 +25,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ScopeType;
 
-@Command(name = "tlang", description = "Inspect, check, build, run and test tlang modules.")
+@Command(name = "tlang", description = "Inspect, format, check, build, run and test tlang modules.")
 public final class Main {
   static final int EXIT_OK = 0;
   static final int EXIT_ERROR = 1;
@@ -94,6 +95,18 @@ public final class Main {
     out.println(
         JsonRenderer.renderCheck(ok, (System.nanoTime() - start) / 1_000_000L, diagnostics));
     return ok ? EXIT_OK : EXIT_ERROR;
+  }
+
+  @Command(description = "Format a module or directory and list changed files.")
+  int fmt(
+      @Parameters(paramLabel = "<path>") Path file,
+      @Option(names = "--check", description = "List unformatted files and exit 1 without writing.")
+          boolean check)
+      throws IOException {
+    var result = SourceFormatter.format(file, check);
+    result.changed().forEach(out::println);
+    int status = report(result.diagnostics());
+    return check && !result.changed().isEmpty() ? EXIT_ERROR : status;
   }
 
   @Command(description = "Show types, constants and function signatures without bodies.")
