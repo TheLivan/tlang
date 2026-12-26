@@ -16,20 +16,24 @@ public sealed interface Declaration
   Span span();
 
   /** {@code record}. */
-  record Struct(boolean exported, Token name, List<Parameter> fields, Span span)
+  record Struct(
+      boolean exported, Token name, List<Token> typeParams, List<Parameter> fields, Span span)
       implements Declaration {
     public Struct {
       Objects.requireNonNull(name);
+      typeParams = List.copyOf(typeParams);
       fields = List.copyOf(fields);
       Objects.requireNonNull(span);
     }
   }
 
   /** {@code enum}. */
-  record Sum(boolean exported, Token name, List<Variant> variants, Span span)
+  record Sum(
+      boolean exported, Token name, List<Token> typeParams, List<Variant> variants, Span span)
       implements Declaration {
     public Sum {
       Objects.requireNonNull(name);
+      typeParams = List.copyOf(typeParams);
       variants = List.copyOf(variants);
       Objects.requireNonNull(span);
     }
@@ -41,6 +45,7 @@ public sealed interface Declaration
       Token name,
       Token keyword,
       boolean io,
+      List<Token> typeParams,
       List<Parameter> parameters,
       TypeRef result,
       List<Expression> requires,
@@ -51,6 +56,7 @@ public sealed interface Declaration
     public Function {
       Objects.requireNonNull(name);
       Objects.requireNonNull(keyword);
+      typeParams = List.copyOf(typeParams);
       parameters = List.copyOf(parameters);
       Objects.requireNonNull(result);
       requires = List.copyOf(requires);

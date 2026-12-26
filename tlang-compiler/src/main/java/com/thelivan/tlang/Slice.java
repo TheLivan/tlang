@@ -41,8 +41,9 @@ final class Slice {
       var header = refs.signature();
       switch (decl) {
         case Declaration.Function f -> {
-          fields(header, symbols, f.parameters());
-          type(header, symbols.type(f.result()));
+          var tparams = Symbols.typeParamNames(f.typeParams());
+          fields(header, symbols, f.parameters(), tparams);
+          type(header, symbols.type(f.result(), tparams));
           regions.put(f.span().startLine(), header);
           regions.put(f.body().span().startLine(), refs.body());
         }
@@ -50,8 +51,12 @@ final class Slice {
           type(header, symbols.type(c.type()));
           regions.put(c.span().startLine(), refs.body());
         }
-        case Declaration.Struct s -> fields(header, symbols, s.fields());
-        case Declaration.Sum s -> s.variants().forEach(v -> fields(header, symbols, v.fields()));
+        case Declaration.Struct s ->
+            fields(header, symbols, s.fields(), Symbols.typeParamNames(s.typeParams()));
+        case Declaration.Sum s -> {
+          var tparams = Symbols.typeParamNames(s.typeParams());
+          s.variants().forEach(v -> fields(header, symbols, v.fields(), tparams));
+        }
       }
     }
     for (var test : ast.tests()) {
@@ -70,19 +75,27 @@ final class Slice {
                 b.annotation().ifPresent(ref -> type(refs, symbols.type(ref)));
               }
               switch (checked.targets().get(expr)) {
-                case Checked.Target.Function(var owner, var name) -> refs.add(owner + "::" + name);
+                case Checked.Target.Function(var owner, var name, var ignored) ->
+                    refs.add(owner + "::" + name);
+                case Checked.Target.FunctionRef(var owner, var name) ->
+                    refs.add(owner + "::" + name);
                 case Checked.Target.Const(var owner, var name) -> refs.add(owner + "::" + name);
                 case Checked.Target.Std(var fn) -> refs.add(fn.module() + "::" + fn.name());
+                case Checked.Target.StdRef(var fn) -> refs.add(fn.module() + "::" + fn.name());
                 case null, default -> {}
               }
             });
   }
 
-  private static void fields(Set<String> refs, Symbols symbols, List<Parameter> fields) {
-    fields.forEach(p -> type(refs, symbols.type(p.type())));
+  private static void fields(
+      Set<String> refs, Symbols symbols, List<Parameter> fields, Set<String> typeParams) {
+    fields.forEach(p -> type(refs, symbols.type(p.type(), typeParams)));
   }
 
   private static void type(Set<String> refs, Type type) {
+    if (type.isVar()) {
+      return;
+    }
     if (!type.module().isEmpty()) {
       refs.add(type.module() + "::" + type.name());
     }

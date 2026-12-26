@@ -67,6 +67,7 @@ This prints `Total: 10`. The range produces `[1, 2, 3]` and `push` returns a new
 | `list.isEmpty(xs)`, `list.len(xs)` | Test for an empty list or count its elements. |
 | `list.get(xs, i)` | Returns `Some(value)` at a zero-based index or `None` if the index is negative or out of bounds. |
 | `list.push(xs, value)`, `list.concat(xs, ys)` | Append one element or join two lists of the same element type. Both preserve the original lists. |
+| `list.map(xs, f)`, `list.filter(xs, pred)`, `list.fold(xs, init, f)` | Transform, filter, or reduce a list with pure `Fn` lambdas or function references. |
 | `list.range(start, end)` | Builds an ascending list of integers up to but excluding `end`. The list is empty when `start >= end`. |
 | `list.sum(xs)` | Adds integers with overflow checks. An empty list sums to zero. |
 
@@ -143,4 +144,4 @@ test "calculates order total" {
 
 ## Current limits
 
-The [v0.1 proposal for agents](TLANG_AGENTS_GUIDE.md) includes planned features. Lambdas (`list.map`/`filter`/`fold`), user-defined generics, and calls into arbitrary Java code are still pending.
+Calls into arbitrary Java code (`extern java`, planned for v0.2) are still pending. Lambdas (`Fn`/`IoFn`, up to 4 parameters, `list.map`/`filter`/`fold`) and user-defined generics (`record`, `enum`, `fn` with `[T]`) are supported.

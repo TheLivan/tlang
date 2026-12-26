@@ -15,7 +15,17 @@ record Checked(
 
     record Field(String name) implements Target {}
 
-    record Function(String module, String name) implements Target {}
+    record Function(String module, String name, List<Type> typeArgs) implements Target {
+      Function(String module, String name) {
+        this(module, name, List.of());
+      }
+    }
+
+    record FunctionRef(String module, String name) implements Target {}
+
+    record StdRef(Stdlib.Function function) implements Target {}
+
+    record Invoke() implements Target {}
 
     record Const(String module, String name) implements Target {}
 

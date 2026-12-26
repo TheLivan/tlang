@@ -54,12 +54,14 @@ final class Outline {
           visibility
               + "record "
               + struct.name().value()
+              + typeParams(struct.typeParams())
               + " "
               + braced(parameters(struct.fields()));
       case Declaration.Sum sum ->
           visibility
               + "enum "
               + sum.name().value()
+              + typeParams(sum.typeParams())
               + " "
               + braced(
                   sum.variants().stream().map(Outline::variant).collect(Collectors.joining(" | ")));
@@ -74,6 +76,7 @@ final class Outline {
     out.append(visibility)
         .append(fn.io() ? "io fn " : "fn ")
         .append(fn.name().value())
+        .append(typeParams(fn.typeParams()))
         .append('(')
         .append(parameters(fn.parameters()))
         .append(") -> ")
@@ -106,6 +109,13 @@ final class Outline {
     return parameter.name().value() + ": " + typeRef(parameter.type());
   }
 
+  private static String typeParams(List<Token> typeParams) {
+    if (typeParams.isEmpty()) {
+      return "";
+    }
+    return typeParams.stream().map(Token::value).collect(Collectors.joining(", ", "[", "]"));
+  }
+
   private static String typeRef(TypeRef type) {
     String name =
         type.qualifier().isPresent()
@@ -113,6 +123,14 @@ final class Outline {
             : type.name().value();
     if (type.arguments().isEmpty()) {
       return name;
+    }
+    if (type.qualifier().isEmpty() && (name.equals("Fn") || name.equals("IoFn"))) {
+      int last = type.arguments().size() - 1;
+      String params =
+          type.arguments().subList(0, last).stream()
+              .map(Outline::typeRef)
+              .collect(Collectors.joining(", ", "(", ")"));
+      return name + params + " -> " + typeRef(type.arguments().get(last));
     }
     return name
         + type.arguments().stream()

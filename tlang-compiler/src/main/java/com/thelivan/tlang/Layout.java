@@ -210,8 +210,8 @@ final class Layout {
     return !joined
         && switch (right) {
           case RIGHT_PAREN, RIGHT_BRACKET, DOT, COLON, COMMA, QUESTION, INTERPOLATION_END -> false;
-          case LEFT_PAREN -> !left.endsOperand();
-          case LEFT_BRACKET -> left != TYPE_IDENT;
+          case LEFT_PAREN -> !left.endsOperand() && left != FN;
+          case LEFT_BRACKET -> left != TYPE_IDENT && left != IDENT;
           default -> true;
         };
   }

@@ -1,13 +1,13 @@
 package com.thelivan.tlang.lexer;
 
+import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.function.Supplier;
 
 /** Filters raw lexer newlines according to SPEC §2.3 using one-token lookahead. */
 final class Newlines {
   private final Supplier<Token> raw;
-  private int parentheses;
-  private int brackets;
+  private final ArrayDeque<TokenKind> delimiters = new ArrayDeque<>();
   private Token lookahead;
   private boolean suppressAfter = true;
   private boolean afterOperand;
@@ -49,16 +49,32 @@ final class Newlines {
   }
 
   private boolean shouldSuppress(TokenKind following) {
-    return suppressAfter || parentheses > 0 || brackets > 0 || suppressesBefore(following);
+    TokenKind enclosing = delimiters.peek();
+    return suppressAfter
+        || enclosing == TokenKind.LEFT_PAREN
+        || enclosing == TokenKind.LEFT_BRACKET
+        || suppressesBefore(following);
   }
 
   private void updateDelimiters(TokenKind kind) {
     switch (kind) {
-      case LEFT_PAREN -> parentheses++;
-      case RIGHT_PAREN -> parentheses = Math.max(0, parentheses - 1);
-      case LEFT_BRACKET -> brackets++;
-      case RIGHT_BRACKET -> brackets = Math.max(0, brackets - 1);
+      case LEFT_PAREN, LEFT_BRACKET, LEFT_BRACE, MAP_OPEN, INTERPOLATION_START ->
+          delimiters.push(kind);
+      case RIGHT_PAREN -> pop(TokenKind.LEFT_PAREN);
+      case RIGHT_BRACKET -> pop(TokenKind.LEFT_BRACKET);
+      case RIGHT_BRACE -> {
+        if (delimiters.peek() == TokenKind.LEFT_BRACE || delimiters.peek() == TokenKind.MAP_OPEN) {
+          delimiters.pop();
+        }
+      }
+      case INTERPOLATION_END -> pop(TokenKind.INTERPOLATION_START);
       default -> {}
+    }
+  }
+
+  private void pop(TokenKind expected) {
+    if (delimiters.peek() == expected) {
+      delimiters.pop();
     }
   }
 

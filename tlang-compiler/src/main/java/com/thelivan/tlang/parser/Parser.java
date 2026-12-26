@@ -15,6 +15,7 @@ import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.ImportDecl;
 import com.thelivan.tlang.ast.InterpolatedString;
+import com.thelivan.tlang.ast.Lambda;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.MapLiteral;
@@ -237,8 +238,18 @@ public final class Parser {
         case INT, FLOAT, BOOL, STRING -> {
           return new Literal(advance());
         }
-        case IDENT, TYPE_IDENT, IO -> {
+        case IDENT, TYPE_IDENT -> {
           return path();
+        }
+        case IO -> {
+          Token start = advance();
+          if (current.kind() == TokenKind.FN) {
+            return lambda(true, start.span());
+          }
+          return pathFrom(start);
+        }
+        case FN -> {
+          return lambda(false, current.span());
         }
         case STRING_START -> {
           Span quote = advance().span();
@@ -308,7 +319,10 @@ public final class Parser {
   }
 
   private Expression path() {
-    Token start = advance();
+    return pathFrom(advance());
+  }
+
+  private Expression pathFrom(Token start) {
     // The effect keyword also names the standard io module in qualified calls.
     if (start.kind() == TokenKind.IO && current.kind() != TokenKind.DOT) {
       return missing(".");
@@ -859,18 +873,26 @@ public final class Parser {
   private Optional<Declaration> record(boolean exported, Span start) {
     advance();
     Optional<Token> name = typeName();
-    if (name.isEmpty() || !openBrace()) {
+    if (name.isEmpty()) {
+      return Optional.empty();
+    }
+    List<Token> typeParams = typeParams();
+    if (!openBrace()) {
       return Optional.empty();
     }
     List<Parameter> fields = fieldList(TokenKind.RIGHT_BRACE);
     Span span = start.through(previous.span());
-    return Optional.of(new Declaration.Struct(exported, name.get(), fields, span));
+    return Optional.of(new Declaration.Struct(exported, name.get(), typeParams, fields, span));
   }
 
   private Optional<Declaration> enumeration(boolean exported, Span start) {
     advance();
     Optional<Token> name = typeName();
-    if (name.isEmpty() || !openBrace()) {
+    if (name.isEmpty()) {
+      return Optional.empty();
+    }
+    List<Token> typeParams = typeParams();
+    if (!openBrace()) {
       return Optional.empty();
     }
     var variants = new ArrayList<Variant>();
@@ -894,7 +916,8 @@ public final class Parser {
         advance();
       }
     }
-    return Optional.of(new Declaration.Sum(exported, name.get(), variants, start.through(end)));
+    return Optional.of(
+        new Declaration.Sum(exported, name.get(), typeParams, variants, start.through(end)));
   }
 
   private Optional<Declaration> constant(boolean exported, Span start) {
@@ -944,6 +967,7 @@ public final class Parser {
       return Optional.empty();
     }
     Token name = advance();
+    List<Token> typeParams = typeParams();
     if (current.kind() != TokenKind.LEFT_PAREN) {
       expect("(");
       return Optional.empty();
@@ -993,6 +1017,7 @@ public final class Parser {
             name,
             keyword,
             io,
+            typeParams,
             parameters,
             result,
             requires,
@@ -1087,7 +1112,126 @@ public final class Parser {
       return errorType();
     }
     Token name = advance();
+    if (name.value().equals("Fn") || name.value().equals("IoFn")) {
+      return fnTypeRef(name);
+    }
     return typeRefTail(Optional.empty(), name);
+  }
+
+  private TypeRef fnTypeRef(Token name) {
+    if (current.kind() != TokenKind.LEFT_PAREN) {
+      expect("(");
+      return errorType();
+    }
+    if (depth >= MAX_DEPTH) {
+      abort();
+      return errorType();
+    }
+    depth++;
+    try {
+      advance();
+      var arguments = new ArrayList<TypeRef>();
+      while (current.kind() != TokenKind.RIGHT_PAREN && current.kind() != TokenKind.EOF) {
+        arguments.add(typeRef());
+        if (current.kind() != TokenKind.COMMA) {
+          break;
+        }
+        advance();
+      }
+      if (current.kind() == TokenKind.RIGHT_PAREN) {
+        advance();
+      } else {
+        expect(")");
+        return errorType();
+      }
+      if (current.kind() != TokenKind.ARROW) {
+        expect("->");
+        return errorType();
+      }
+      advance();
+      arguments.add(typeRef());
+      return new TypeRef(Optional.empty(), name, arguments);
+    } finally {
+      depth--;
+    }
+  }
+
+  private List<Token> typeParams() {
+    if (current.kind() != TokenKind.LEFT_BRACKET) {
+      return List.of();
+    }
+    advance();
+    var params = new ArrayList<Token>();
+    while (current.kind() != TokenKind.RIGHT_BRACKET && current.kind() != TokenKind.EOF) {
+      if (current.kind() != TokenKind.TYPE_IDENT) {
+        expect("type parameter");
+        skipItem(TokenKind.RIGHT_BRACKET, true);
+      } else {
+        params.add(advance());
+      }
+      if (current.kind() == TokenKind.COMMA) {
+        advance();
+      } else if (current.kind() != TokenKind.RIGHT_BRACKET && current.kind() != TokenKind.EOF) {
+        expect(", or ]");
+        skipItem(TokenKind.RIGHT_BRACKET, true);
+      }
+    }
+    if (params.isEmpty()) {
+      expect("type parameter");
+    }
+    if (current.kind() == TokenKind.RIGHT_BRACKET) {
+      advance();
+    } else {
+      expect("]");
+    }
+    return params;
+  }
+
+  private Expression lambda(boolean io, Span start) {
+    return nested(() -> lambdaBody(io, start), () -> new ErrorExpression(current.span()));
+  }
+
+  private Expression lambdaBody(boolean io, Span start) {
+    Token keyword = advance();
+    if (current.kind() != TokenKind.LEFT_PAREN) {
+      return missing("(");
+    }
+    advance();
+    var params = new ArrayList<Lambda.Param>();
+    while (current.kind() != TokenKind.RIGHT_PAREN && current.kind() != TokenKind.EOF) {
+      if (current.kind() != TokenKind.IDENT) {
+        expect("parameter name");
+        skipItem(TokenKind.RIGHT_PAREN, true);
+      } else {
+        Token name = advance();
+        Optional<TypeRef> type = Optional.empty();
+        if (current.kind() == TokenKind.COLON) {
+          advance();
+          type = Optional.of(typeRef());
+        }
+        params.add(new Lambda.Param(name, type));
+      }
+      if (current.kind() == TokenKind.COMMA) {
+        advance();
+      } else if (current.kind() != TokenKind.RIGHT_PAREN && current.kind() != TokenKind.EOF) {
+        expect(", or )");
+        skipItem(TokenKind.RIGHT_PAREN, true);
+      }
+    }
+    if (current.kind() != TokenKind.RIGHT_PAREN) {
+      return missing(")");
+    }
+    advance();
+    Optional<TypeRef> result = Optional.empty();
+    if (current.kind() == TokenKind.ARROW) {
+      advance();
+      result = Optional.of(typeRef());
+    }
+    if (current.kind() != TokenKind.LEFT_BRACE) {
+      return missing("{");
+    }
+    Block body = block();
+    return new Lambda(io, keyword, params, result, body, start.through(body.span()));
   }
 
   private TypeRef typeRefTail(Optional<Token> qualifier, Token name) {

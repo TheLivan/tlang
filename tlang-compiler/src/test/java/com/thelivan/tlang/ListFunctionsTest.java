@@ -139,17 +139,21 @@ class ListFunctionsTest {
         E101_UNKNOWN_SYMBOL,
         new Span(3, 17, 3, 29));
     error(
-        "import std.list\nfn f() { let _ = list.map([1], 2) }",
+        "import std.list\nfn f() { let _ = list.unknown([1]) }",
         E101_UNKNOWN_SYMBOL,
-        new Span(3, 18, 3, 26));
+        new Span(3, 18, 3, 30));
+    error(
+        "import std.list\nfn f() { let _ = list.map([1], 2) }",
+        E202_TYPE_MISMATCH,
+        new Span(3, 32, 3, 33));
     error(
         "import std.list\nfn f() { let _ = list.filter([1], 2) }",
-        E101_UNKNOWN_SYMBOL,
-        new Span(3, 18, 3, 29));
+        E202_TYPE_MISMATCH,
+        new Span(3, 35, 3, 36));
     error(
         "import std.list\nfn f() { let _ = list.fold([1], 0, 2) }",
-        E101_UNKNOWN_SYMBOL,
-        new Span(3, 18, 3, 27));
+        E202_TYPE_MISMATCH,
+        new Span(3, 36, 3, 37));
   }
 
   @ParameterizedTest

@@ -21,7 +21,10 @@ final class Stdlib {
       LEN,
       GET,
       PUSH,
-      CONCAT
+      CONCAT,
+      MAP,
+      FILTER,
+      FOLD
     }
 
     enum MapGeneric implements Signature {
@@ -102,6 +105,9 @@ final class Stdlib {
     add(modules, list("get", Signature.ListGeneric.GET));
     add(modules, list("push", Signature.ListGeneric.PUSH));
     add(modules, list("concat", Signature.ListGeneric.CONCAT));
+    add(modules, list("map", Signature.ListGeneric.MAP));
+    add(modules, list("filter", Signature.ListGeneric.FILTER));
+    add(modules, list("fold", Signature.ListGeneric.FOLD));
     add(modules, pure("std.list", "sum", "tlang.std.StdList", INT, ints));
     add(modules, pure("std.list", "range", "tlang.std.StdList", ints, INT, INT));
     add(modules, map("empty", Signature.MapGeneric.EMPTY));

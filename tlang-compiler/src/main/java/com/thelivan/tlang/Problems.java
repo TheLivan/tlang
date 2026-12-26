@@ -3,6 +3,7 @@ package com.thelivan.tlang;
 import static com.thelivan.tlang.diag.ErrorCode.E101_UNKNOWN_SYMBOL;
 import static com.thelivan.tlang.diag.ErrorCode.E202_TYPE_MISMATCH;
 import static com.thelivan.tlang.diag.ErrorCode.E203_WRONG_ARITY;
+import static com.thelivan.tlang.diag.ErrorCode.E301_IMPURE_CALL;
 
 import com.thelivan.tlang.diag.Diagnostic;
 import com.thelivan.tlang.diag.DiagnosticBag;
@@ -134,18 +135,66 @@ final class Problems {
   }
 
   void mismatch(Span span, Type expected, Type actual) {
-    if (!expected.equals(Type.UNKNOWN)
-        && !actual.equals(Type.UNKNOWN)
-        && !actual.equals(Type.NEVER)
-        && !expected.equals(actual)) {
+    if (matches(expected, actual)) {
+      return;
+    }
+    if (expected.isPureFn()
+        && actual.isIoFn()
+        && expected.arguments().size() == actual.arguments().size()
+        && argsMatch(expected.arguments(), actual.arguments())) {
       report(
-          E202_TYPE_MISMATCH,
+          E301_IMPURE_CALL,
           span,
-          "Expected " + expected + ", found " + actual,
+          "Cannot pass " + actual + " where pure " + expected + " is expected",
           expected.toString(),
           actual.toString(),
           List.of());
+      return;
     }
+    report(
+        E202_TYPE_MISMATCH,
+        span,
+        "Expected " + expected + ", found " + actual,
+        expected.toString(),
+        actual.toString(),
+        List.of());
+  }
+
+  static boolean matches(Type expected, Type actual) {
+    if (expected.equals(Type.UNKNOWN)
+        || actual.equals(Type.UNKNOWN)
+        || actual.equals(Type.NEVER)
+        || expected.equals(actual)) {
+      return true;
+    }
+    if (expected.isIoFn()
+        && actual.isPureFn()
+        && expected.arguments().size() == actual.arguments().size()) {
+      return argsMatch(expected.arguments(), actual.arguments());
+    }
+    return invariantMatch(expected, actual);
+  }
+
+  private static boolean invariantMatch(Type expected, Type actual) {
+    if (expected.equals(Type.UNKNOWN)
+        || actual.equals(Type.UNKNOWN)
+        || actual.equals(Type.NEVER)
+        || expected.equals(actual)) {
+      return true;
+    }
+    return expected.module().equals(actual.module())
+        && expected.name().equals(actual.name())
+        && expected.arguments().size() == actual.arguments().size()
+        && argsMatch(expected.arguments(), actual.arguments());
+  }
+
+  private static boolean argsMatch(List<Type> expected, List<Type> actual) {
+    for (int i = 0; i < expected.size(); i++) {
+      if (!invariantMatch(expected.get(i), actual.get(i))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   boolean arity(Span span, int expected, int actual) {

@@ -16,6 +16,7 @@ import com.thelivan.tlang.ast.Expression;
 import com.thelivan.tlang.ast.FieldInit;
 import com.thelivan.tlang.ast.ForLoop;
 import com.thelivan.tlang.ast.InterpolatedString;
+import com.thelivan.tlang.ast.Lambda;
 import com.thelivan.tlang.ast.ListLiteral;
 import com.thelivan.tlang.ast.Literal;
 import com.thelivan.tlang.ast.MapLiteral;
@@ -40,6 +41,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.stream.Collectors;
 import javax.lang.model.SourceVersion;
@@ -60,6 +62,7 @@ final class JavaEmitter {
   private final Checked checked;
   private final Symbols symbols;
   private String currentModule = "";
+  private String simpleClassName = "";
   private final StringBuilder code = new StringBuilder();
   private final StringBuilder lines =
       new StringBuilder("javaLine\tjavaCol\tstartLine\tstartCol\tendLine\tendCol\n");
@@ -80,6 +83,7 @@ final class JavaEmitter {
       line("package " + name.substring(0, dot) + ";");
     }
     String simple = name.substring(dot + 1);
+    simpleClassName = simple;
     if (mode == Tlang.Mode.TEST) {
       line("@tlang.runtime.TestModule(file = " + quote(symbols.problems.file()) + ")");
     }
@@ -92,13 +96,28 @@ final class JavaEmitter {
       }
       String access = decl.exported() ? "public " : "private ";
       switch (decl) {
-        case Struct s -> record(access, s.name(), s.fields(), "");
+        case Struct s ->
+            record(
+                access,
+                s.name(),
+                typeParams(s.typeParams()),
+                s.fields(),
+                "",
+                Symbols.typeParamNames(s.typeParams()));
         case Sum s -> {
           String sum = s.name().value();
-          line(s.name().span(), access + "sealed interface " + sum + " {");
+          String tparams = typeParams(s.typeParams());
+          Set<String> tparamNames = Symbols.typeParamNames(s.typeParams());
+          line(s.name().span(), access + "sealed interface " + sum + tparams + " {");
           indent++;
           for (Variant v : s.variants()) {
-            record("public ", v.name(), v.fields(), " implements " + sum);
+            record(
+                "public ",
+                v.name(),
+                tparams,
+                v.fields(),
+                " implements " + sum + tparams,
+                tparamNames);
           }
           indent--;
           line("}");
@@ -146,6 +165,7 @@ final class JavaEmitter {
                 decl ->
                     decl instanceof Function main
                         && main.name().value().equals("main")
+                        && main.typeParams().isEmpty()
                         && main.parameters().isEmpty()
                         && symbols.type(main.result()).equals(Type.UNIT));
     if (runnable) {
@@ -158,13 +178,15 @@ final class JavaEmitter {
   }
 
   private void function(String access, Function f) {
-    String type = java(symbols.type(f.result()));
+    Set<String> tparamNames = Symbols.typeParamNames(f.typeParams());
+    String tparams = f.typeParams().isEmpty() ? "" : typeParams(f.typeParams()) + " ";
+    String type = java(symbols.type(f.result(), tparamNames));
     String name = id(f.name());
-    String params = "(" + parameters(f.parameters(), true) + ") {";
-    line(f.name().span(), access + "static " + type + " " + name + params);
+    String params = "(" + parameters(f.parameters(), true, tparamNames) + ") {";
+    line(f.name().span(), access + "static " + tparams + type + " " + name + params);
     indent++;
     for (Parameter param : f.parameters()) {
-      guard(param, true);
+      guard(param, true, tparamNames);
     }
     if (emitContracts("require", f.requires())) {
       if (!f.ensures().isEmpty()) {
@@ -179,7 +201,7 @@ final class JavaEmitter {
         indent--;
         line("}");
         line("");
-        line(f.name().span(), "private static " + type + " " + body + params);
+        line(f.name().span(), "private static " + tparams + type + " " + body + params);
         indent++;
       }
       emitReturn(f.body().span(), block(f.body()));
@@ -216,10 +238,23 @@ final class JavaEmitter {
     return true;
   }
 
-  private void record(String access, Token name, List<Parameter> fields, String suffix) {
+  private void record(
+      String access,
+      Token name,
+      String tparams,
+      List<Parameter> fields,
+      String suffix,
+      Set<String> tparamNames) {
     String signature =
-        access + "record " + id(name) + "(" + parameters(fields, false) + ")" + suffix;
-    if (fields.stream().noneMatch(p -> reference(symbols.type(p.type())))) {
+        access
+            + "record "
+            + id(name)
+            + tparams
+            + "("
+            + parameters(fields, false, tparamNames)
+            + ")"
+            + suffix;
+    if (fields.stream().noneMatch(p -> reference(symbols.type(p.type(), tparamNames)))) {
       line(name.span(), signature + " {}");
       return;
     }
@@ -227,15 +262,15 @@ final class JavaEmitter {
     indent++;
     line(access + id(name) + " {");
     indent++;
-    fields.forEach(field -> guard(field, false));
+    fields.forEach(field -> guard(field, false, tparamNames));
     indent--;
     line("}");
     indent--;
     line("}");
   }
 
-  private void guard(Parameter param, boolean local) {
-    if (reference(symbols.type(param.type()))) {
+  private void guard(Parameter param, boolean local, Set<String> tparamNames) {
+    if (reference(symbols.type(param.type(), tparamNames))) {
       line(
           param.name().span(),
           "java.util.Objects.requireNonNull(" + parameterName(param, local) + ");");
@@ -246,9 +281,16 @@ final class JavaEmitter {
     return !t.equals(Type.INT) && !t.equals(Type.FLOAT) && !t.equals(Type.BOOL);
   }
 
-  private String parameters(List<Parameter> params, boolean local) {
+  private static String typeParams(List<Token> typeParams) {
+    if (typeParams.isEmpty()) {
+      return "";
+    }
+    return typeParams.stream().map(Token::value).collect(Collectors.joining(", ", "<", ">"));
+  }
+
+  private String parameters(List<Parameter> params, boolean local, Set<String> tparamNames) {
     return params.stream()
-        .map(p -> java(symbols.type(p.type())) + " " + parameterName(p, local))
+        .map(p -> java(symbols.type(p.type(), tparamNames)) + " " + parameterName(p, local))
         .collect(Collectors.joining(", "));
   }
 
@@ -309,6 +351,9 @@ final class JavaEmitter {
     if (type.equals(Type.NEVER)) {
       return "java.lang.Void";
     }
+    if (type.isVar()) {
+      return type.name();
+    }
     return switch (type.name()) {
       case "Int" -> "long";
       case "Float" -> "double";
@@ -317,24 +362,34 @@ final class JavaEmitter {
       case "List" -> "tlang.runtime.TList" + generics(type);
       case "Map" -> "tlang.runtime.TMap" + generics(type);
       case "Set" -> "tlang.runtime.TSet" + generics(type);
+      case "Fn" -> "tlang.runtime.Fn" + type.paramCount() + generics(type);
+      case "IoFn" -> "tlang.runtime.IoFn" + type.paramCount() + generics(type);
       case "Result", "Option", "Unit" -> "tlang.runtime." + type.name() + generics(type);
-      default -> qualify(type.module(), type.name());
+      default -> qualify(type.module(), type.name()) + generics(type);
     };
   }
 
   private String generics(Type type) {
-    if (type.arguments().isEmpty()) {
+    return generics(type.arguments());
+  }
+
+  private String generics(List<Type> arguments) {
+    if (arguments.isEmpty()) {
       return "";
     }
-    return type.arguments().stream()
+    return arguments.stream()
         .map(
-            t ->
-                switch (t.name()) {
-                  case "Int" -> "java.lang.Long";
-                  case "Float" -> "java.lang.Double";
-                  case "Bool" -> "java.lang.Boolean";
-                  default -> java(t);
-                })
+            t -> {
+              if (t.isVar()) {
+                return t.name();
+              }
+              return switch (t.name()) {
+                case "Int" -> "java.lang.Long";
+                case "Float" -> "java.lang.Double";
+                case "Bool" -> "java.lang.Boolean";
+                default -> java(t);
+              };
+            })
         .collect(Collectors.joining(", ", "<", ">"));
   }
 
@@ -344,7 +399,7 @@ final class JavaEmitter {
           ? name
           : "tlang.runtime." + type.name() + "." + name + generics(type);
     }
-    return java(type) + "." + identifier(name);
+    return qualify(type.module(), type.name()) + "." + identifier(name) + generics(type);
   }
 
   private String local() {
@@ -403,12 +458,18 @@ final class JavaEmitter {
                     ? new Emitted(identifier(name))
                     : store(n, qualify(module, name));
             case Checked.Target.Variant(var owner, var name) -> construct(n, owner, name, "");
+            case Checked.Target.FunctionRef(var module, var name) ->
+                store(n, methodRef(module, name));
+            case Checked.Target.StdRef(var fn) -> store(n, stdMethodRef(fn));
             default -> throw new IllegalStateException("Unexpected name target " + n);
           };
       case Member m ->
           switch (checked.target(m)) {
             case Checked.Target.Variant(var owner, var name) -> construct(m, owner, name, "");
             case Checked.Target.Const(var module, var name) -> store(m, qualify(module, name));
+            case Checked.Target.FunctionRef(var module, var name) ->
+                store(m, methodRef(module, name));
+            case Checked.Target.StdRef(var fn) -> store(m, stdMethodRef(fn));
             case Checked.Target.Field(var name) -> {
               Emitted target = expression(m.target());
               yield target.diverged()
@@ -499,9 +560,10 @@ final class JavaEmitter {
         yield thenExits && elseExits ? DIVERGED : new Emitted(result);
       }
       case Match m -> match(m);
+      case Lambda l -> lambda(l);
       case Propagate p -> propagate(p);
-      case Call c -> invoke(c, c.arguments(), c.span());
-      case Pipe p -> invoke(p, p.arguments(), p.step().span());
+      case Call c -> invoke(c, c.callee(), c.arguments(), c.span());
+      case Pipe p -> invoke(p, p.step().callee(), p.arguments(), p.step().span());
       case RecordLiteral r -> recordValue(r, r.fields(), "");
       case Update u -> {
         Emitted base = expression(u.target());
@@ -539,7 +601,14 @@ final class JavaEmitter {
         s.fields().stream()
             .map(p -> values.getOrDefault(p.name().value(), base + "." + id(p.name()) + "()"))
             .collect(Collectors.joining(", "));
-    return store(expr, "new " + qualify(module, s.name().value()) + "(" + args + ")");
+    return store(
+        expr,
+        "new "
+            + qualify(module, s.name().value())
+            + generics(checked.type(expr))
+            + "("
+            + args
+            + ")");
   }
 
   private Emitted map(MapLiteral map) {
@@ -576,20 +645,87 @@ final class JavaEmitter {
     return new Emitted(values.toString());
   }
 
-  private Emitted invoke(Expression expr, List<Expression> arguments, Span span) {
+  private String ownerClass(String module) {
+    if (module == null || module.isEmpty() || module.equals(currentModule)) {
+      return simpleClassName;
+    }
+    return qualified(module);
+  }
+
+  private String methodRef(String module, String name) {
+    return ownerClass(module) + "::" + identifier(name);
+  }
+
+  private static String stdMethodRef(Stdlib.Function fn) {
+    int dot = fn.javaTarget().lastIndexOf('.');
+    return fn.javaTarget().substring(0, dot) + "::" + fn.javaTarget().substring(dot + 1);
+  }
+
+  private Emitted lambda(Lambda l) {
+    String name = local();
+    String params =
+        l.parameters().stream()
+            .map(p -> localName(p.name()))
+            .collect(Collectors.joining(", ", "(", ")"));
+    line(l.span(), java(checked.type(l)) + " " + name + " = " + params + " -> {");
+    indent++;
+    emitReturn(l.body().span(), block(l.body()));
+    indent--;
+    line("};");
+    return new Emitted(name);
+  }
+
+  private Emitted invoke(
+      Expression expr, Expression callee, List<Expression> arguments, Span span) {
+    Checked.Target target = checked.target(expr);
+    if (target instanceof Checked.Target.Invoke) {
+      Emitted fn;
+      Emitted values;
+      if (expr instanceof Pipe) {
+        values = arguments(arguments);
+        if (values.diverged()) {
+          return DIVERGED;
+        }
+        fn = expression(callee);
+        if (fn.diverged()) {
+          return DIVERGED;
+        }
+      } else {
+        fn = expression(callee);
+        if (fn.diverged()) {
+          return DIVERGED;
+        }
+        values = arguments(arguments);
+        if (values.diverged()) {
+          return DIVERGED;
+        }
+      }
+      return store(expr, fn.value() + ".apply(" + values.value() + ")");
+    }
     Emitted values = arguments(arguments);
     if (values.diverged()) {
       return DIVERGED;
     }
     String args = values.value();
-    return switch (checked.target(expr)) {
+    return switch (target) {
       case Checked.Target.Panic() -> {
         line(span, "throw new tlang.runtime.TPanicException(" + args + ");");
         yield DIVERGED;
       }
       case Checked.Target.Std(var fn) -> store(expr, fn.javaTarget() + "(" + args + ")");
-      case Checked.Target.Function(var module, var name) ->
-          store(expr, qualify(module, name) + "(" + args + ")");
+      case Checked.Target.Function(var module, var name, var typeArgs) -> {
+        String call =
+            typeArgs.isEmpty()
+                ? qualify(module, name) + "(" + args + ")"
+                : ownerClass(module)
+                    + "."
+                    + generics(typeArgs)
+                    + identifier(name)
+                    + "("
+                    + args
+                    + ")";
+        yield store(expr, call);
+      }
       case Checked.Target.Variant(var owner, var name) -> construct(expr, owner, name, args);
       default -> throw new IllegalStateException("Unexpected call target " + expr);
     };

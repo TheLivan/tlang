@@ -26,7 +26,8 @@ public sealed interface Expression
         Return,
         Assertion,
         Match,
-        Conditional {
+        Conditional,
+        Lambda {
 
   Span span();
 }

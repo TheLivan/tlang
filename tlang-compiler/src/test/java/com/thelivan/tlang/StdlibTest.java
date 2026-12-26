@@ -20,7 +20,8 @@ class StdlibTest {
             case Stdlib.Signature.ListGeneric list ->
                 switch (list) {
                   case IS_EMPTY, LEN -> 1;
-                  case GET, PUSH, CONCAT -> 2;
+                  case GET, PUSH, CONCAT, MAP, FILTER -> 2;
+                  case FOLD -> 3;
                 };
             case Stdlib.Signature.MapGeneric map ->
                 switch (map) {

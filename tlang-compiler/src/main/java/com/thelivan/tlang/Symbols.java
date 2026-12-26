@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,6 +35,10 @@ import java.util.Set;
 final class Symbols {
   record Imported(String module, boolean qualified, Token token) {}
 
+  private record PendingKey(TypeRef ref, Set<String> typeParams, Declaration owner) {}
+
+  private record PendingType(TypeRef ref, Set<String> typeParams, Declaration owner) {}
+
   private static final Map<String, Integer> BUILTINS =
       Map.of(
           "Int", 0, "Str", 0, "Unit", 0, "Float", 0, "Bool", 0, "Option", 1, "Result", 2, "List", 1,
@@ -41,7 +46,13 @@ final class Symbols {
 
   final Problems problems;
   private final SourceModule source;
-  private final List<TypeRef> pendingKeys = new ArrayList<>();
+  private final List<PendingKey> pendingKeys = new ArrayList<>();
+  private final List<PendingType> pendingTypes = new ArrayList<>();
+  private final Map<Declaration, List<Type>> declarationKeys = new IdentityHashMap<>();
+  final Map<Function, Set<String>> equatableParams = new IdentityHashMap<>();
+  final Map<Function, Set<String>> hashableParams = new IdentityHashMap<>();
+  private Declaration validatingDecl;
+  Function checkingFunction;
   final String module;
   final Map<String, Declaration> declarations = new LinkedHashMap<>();
   final Map<String, Symbols> project;
@@ -70,10 +81,15 @@ final class Symbols {
   private void register(SourceModule module) {
     for (Declaration decl : module.declarations()) {
       String name = decl.name().value();
-      if (arities.containsKey(name) || declarations.putIfAbsent(name, decl) != null) {
+      if (arities.containsKey(name)
+          || name.equals("Fn")
+          || name.equals("IoFn")
+          || declarations.putIfAbsent(name, decl) != null) {
         duplicate(decl.name());
-      } else if (!(decl instanceof Function) && !(decl instanceof Const)) {
-        arities.put(name, 0);
+      } else if (decl instanceof Struct s) {
+        arities.put(name, s.typeParams().size());
+      } else if (decl instanceof Sum s) {
+        arities.put(name, s.typeParams().size());
       }
     }
   }
@@ -86,6 +102,7 @@ final class Symbols {
       return false;
     }
     modules.forEach(Symbols::checkKeys);
+    modules.forEach(Symbols::checkInstantiatedKeys);
     return modules.stream().noneMatch(symbols -> symbols.problems.bag().hasErrors());
   }
 
@@ -153,9 +170,14 @@ final class Symbols {
 
   private void validateDeclarations() {
     for (Declaration decl : declarations.values()) {
+      validatingDecl = decl;
       switch (decl) {
-        case Struct s -> parameters(s.fields(), s.exported());
+        case Struct s -> {
+          Set<String> tparams = validateTypeParams(s.typeParams());
+          parameters(s.fields(), s.exported(), tparams);
+        }
         case Sum s -> {
+          Set<String> tparams = validateTypeParams(s.typeParams());
           if (s.variants().isEmpty()) {
             problems.error(
                 E004_SYNTAX_ERROR, s.name().span(), "An enum needs at least one variant");
@@ -165,25 +187,43 @@ final class Symbols {
             if (!seen.add(v.name().value()) || v.name().value().equals(s.name().value())) {
               duplicate(v.name());
             }
-            parameters(v.fields(), s.exported());
+            parameters(v.fields(), s.exported(), tparams);
           }
         }
         case Function f -> {
-          parameters(f.parameters(), f.exported());
-          validate(f.result(), f.exported());
+          Set<String> tparams = validateTypeParams(f.typeParams());
+          parameters(f.parameters(), f.exported(), tparams);
+          validate(f.result(), f.exported(), tparams);
         }
-        case Const c -> validate(c.type(), c.exported());
+        case Const c -> validate(c.type(), c.exported(), Set.of());
       }
+      validatingDecl = null;
     }
   }
 
-  private void parameters(List<Parameter> params, boolean exported) {
+  private Set<String> validateTypeParams(List<Token> typeParams) {
+    var seen = new LinkedHashSet<String>();
+    for (Token param : typeParams) {
+      String name = param.value();
+      if (BUILTINS.containsKey(name) || name.equals("Fn") || name.equals("IoFn")) {
+        problems.error(
+            E104_DUPLICATE_DECLARATION,
+            param.span(),
+            "Type parameter '" + name + "' cannot shadow built-in type '" + name + "'");
+      } else if (!seen.add(name)) {
+        duplicate(param);
+      }
+    }
+    return seen;
+  }
+
+  private void parameters(List<Parameter> params, boolean exported, Set<String> typeParams) {
     var seen = new HashSet<String>();
     for (Parameter p : params) {
       if (!seen.add(p.name().value())) {
         duplicate(p.name());
       }
-      validate(p.type(), exported);
+      validate(p.type(), exported, typeParams);
     }
   }
 
@@ -193,12 +233,17 @@ final class Symbols {
   }
 
   boolean validate(TypeRef ref) {
-    boolean valid = validate(ref, false);
+    return validate(ref, Set.of());
+  }
+
+  boolean validate(TypeRef ref, Set<String> typeParams) {
+    boolean valid = validate(ref, false, typeParams);
     checkKeys();
+    checkInstantiatedKeys();
     return valid;
   }
 
-  private boolean validate(TypeRef ref, boolean exported) {
+  private boolean validate(TypeRef ref, boolean exported, Set<String> typeParams) {
     boolean valid = true;
     String name = ref.name().value();
     Token nameToken = ref.name();
@@ -233,6 +278,17 @@ final class Symbols {
           }
         }
       }
+    } else if (typeParams.contains(name)) {
+      valid = problems.arity(nameToken.span(), 0, ref.arguments().size());
+    } else if (name.equals("Fn") || name.equals("IoFn")) {
+      int params = ref.arguments().size() - 1;
+      if (params < 0 || params > Type.MAX_FN_ARITY) {
+        problems.error(
+            E004_SYNTAX_ERROR,
+            nameToken.span(),
+            "Function type supports at most " + Type.MAX_FN_ARITY + " parameters");
+        valid = false;
+      }
     } else {
       Declaration own = declarations.get(name);
       Imported imported = imports.get(name);
@@ -251,7 +307,9 @@ final class Symbols {
         if (target != null
             && (target.declarations.get(name) instanceof Struct
                 || target.declarations.get(name) instanceof Sum)) {
-          valid = problems.arity(nameToken.span(), 0, ref.arguments().size());
+          valid =
+              problems.arity(
+                  nameToken.span(), target.arities.getOrDefault(name, 0), ref.arguments().size());
         } else {
           problems.unknown(nameToken, target == null ? List.of() : target.typeNames());
           valid = false;
@@ -264,26 +322,93 @@ final class Symbols {
       }
     }
     for (TypeRef argument : ref.arguments()) {
-      valid &= validate(argument, exported);
+      valid &= validate(argument, exported, typeParams);
     }
     if (valid && ref.qualifier().isEmpty() && (name.equals("Map") || name.equals("Set"))) {
-      pendingKeys.add(ref.arguments().getFirst());
+      pendingKeys.add(new PendingKey(ref.arguments().getFirst(), typeParams, validatingDecl));
+    } else if (valid
+        && !ref.arguments().isEmpty()
+        && !BUILTINS.containsKey(name)
+        && !name.equals("Fn")
+        && !name.equals("IoFn")) {
+      pendingTypes.add(new PendingType(ref, typeParams, validatingDecl));
     }
     return valid;
   }
 
+  private void checkInstantiatedKeys() {
+    for (PendingType pending : pendingTypes) {
+      Type resolved = type(pending.ref(), pending.typeParams());
+      Symbols owner = of(resolved.module());
+      Declaration decl = owner.declarations.get(resolved.name());
+      if (decl == null) {
+        continue;
+      }
+      List<Token> declParams =
+          switch (decl) {
+            case Struct s -> s.typeParams();
+            case Sum s -> s.typeParams();
+            default -> List.of();
+          };
+      if (declParams.isEmpty()) {
+        continue;
+      }
+      Map<String, Type> subst = substitution(declParams, resolved.arguments());
+      for (Type key : owner.declarationKeys(decl)) {
+        Type concreteKey = key.substitute(subst);
+        if (concreteKey.containsVar()) {
+          if (pending.owner() instanceof Function f) {
+            collectVars(
+                concreteKey, hashableParams.computeIfAbsent(f, ignored -> new LinkedHashSet<>()));
+          }
+        } else if (!isHashable(concreteKey)) {
+          problems.error(
+              E210_NOT_HASHABLE,
+              pending.ref().name().span(),
+              "Type '" + concreteKey + "' is not Hashable");
+        }
+      }
+    }
+    pendingTypes.clear();
+  }
+
   private void checkKeys() {
-    for (TypeRef ref : pendingKeys) {
-      Type key = type(ref);
-      if (!isHashable(key)) {
-        problems.error(E210_NOT_HASHABLE, ref.name().span(), "Type '" + key + "' is not Hashable");
+    for (PendingKey pending : pendingKeys) {
+      Type key = type(pending.ref(), pending.typeParams());
+      if (key.containsVar()) {
+        if (pending.owner() instanceof Function f) {
+          collectVars(key, hashableParams.computeIfAbsent(f, ignored -> new LinkedHashSet<>()));
+        } else if (pending.owner() != null) {
+          declarationKeys.computeIfAbsent(pending.owner(), ignored -> new ArrayList<>()).add(key);
+        }
+      } else if (!isHashable(key)) {
+        problems.error(
+            E210_NOT_HASHABLE, pending.ref().name().span(), "Type '" + key + "' is not Hashable");
       }
     }
     pendingKeys.clear();
   }
 
+  static void collectVars(Type type, Set<String> out) {
+    if (type.isVar()) {
+      out.add(type.name());
+    } else {
+      for (Type arg : type.arguments()) {
+        collectVars(arg, out);
+      }
+    }
+  }
+
+  List<Type> declarationKeys(Declaration decl) {
+    return declarationKeys.getOrDefault(decl, List.of());
+  }
+
   Type type(TypeRef ref) {
-    List<Type> args = ref.arguments().stream().map(this::type).toList();
+    return type(ref, Set.of());
+  }
+
+  Type type(TypeRef ref, Set<String> typeParams) {
+    List<Type> args = ref.arguments().stream().map(a -> type(a, typeParams)).toList();
     String name = ref.name().value();
     if (ref.qualifier().isPresent()) {
       Imported imp = imports.get(ref.qualifier().get().value());
@@ -292,7 +417,10 @@ final class Symbols {
       }
       return new Type("", name, args);
     }
-    if (BUILTINS.containsKey(name)) {
+    if (typeParams.contains(name)) {
+      return Type.var(name);
+    }
+    if (BUILTINS.containsKey(name) || name.equals("Fn") || name.equals("IoFn")) {
       return new Type("", name, args);
     }
     Declaration own = declarations.get(name);
@@ -357,6 +485,11 @@ final class Symbols {
   }
 
   boolean isHashable(Type type) {
+    if (checkingFunction != null && type.containsVar()) {
+      collectVars(
+          type, hashableParams.computeIfAbsent(checkingFunction, ignored -> new LinkedHashSet<>()));
+      return true;
+    }
     return isHashable(type, new HashSet<>());
   }
 
@@ -364,33 +497,115 @@ final class Symbols {
     if (type.equals(Type.UNKNOWN) || type.equals(Type.NEVER)) {
       return true;
     }
+    if (type.isVar()) {
+      return false;
+    }
     return switch (type.name()) {
-      case "Float", "Map" -> false;
+      case "Float", "Map", "Fn", "IoFn" -> false;
       case "Int", "Bool", "Str", "Unit" -> true;
       case "Option", "List", "Set" -> isHashable(type.arguments().getFirst(), visiting);
       case "Result" ->
           isHashable(type.arguments().getFirst(), visiting)
               && isHashable(type.arguments().getLast(), visiting);
       default -> {
-        String key = type.module() + "::" + type.name();
+        String key = type.toString();
         if (!visiting.add(key)) {
           yield true;
         }
         Symbols owner = of(type.module());
         boolean result =
             switch (owner.declarations.get(type.name())) {
-              case Struct s ->
-                  s.fields().stream().allMatch(f -> isHashable(owner.type(f.type()), visiting));
-              case Sum s ->
-                  s.variants().stream()
-                      .flatMap(v -> v.fields().stream())
-                      .allMatch(f -> isHashable(owner.type(f.type()), visiting));
+              case Struct s -> {
+                var tparams = typeParamNames(s.typeParams());
+                var subst = substitution(s.typeParams(), type.arguments());
+                yield s.fields().stream()
+                    .allMatch(
+                        f -> isHashable(owner.type(f.type(), tparams).substitute(subst), visiting));
+              }
+              case Sum s -> {
+                var tparams = typeParamNames(s.typeParams());
+                var subst = substitution(s.typeParams(), type.arguments());
+                yield s.variants().stream()
+                    .flatMap(v -> v.fields().stream())
+                    .allMatch(
+                        f -> isHashable(owner.type(f.type(), tparams).substitute(subst), visiting));
+              }
               case null, default -> true;
             };
         visiting.remove(key);
         yield result;
       }
     };
+  }
+
+  boolean isEquatable(Type type) {
+    return isEquatable(type, new HashSet<>());
+  }
+
+  private boolean isEquatable(Type type, Set<String> visiting) {
+    if (type.equals(Type.UNKNOWN) || type.equals(Type.NEVER) || type.isVar()) {
+      return true;
+    }
+    if (type.isFunction()) {
+      return false;
+    }
+    return switch (type.name()) {
+      case "Int", "Float", "Bool", "Str", "Unit" -> true;
+      case "Option", "List", "Set", "Result", "Map" ->
+          type.arguments().stream().allMatch(arg -> isEquatable(arg, visiting));
+      default -> {
+        String key = type.toString();
+        if (!visiting.add(key)) {
+          yield true;
+        }
+        Symbols owner = of(type.module());
+        boolean result =
+            switch (owner.declarations.get(type.name())) {
+              case Struct s -> {
+                var tparams = typeParamNames(s.typeParams());
+                var subst = substitution(s.typeParams(), type.arguments());
+                yield s.fields().stream()
+                    .allMatch(
+                        f ->
+                            isEquatable(owner.type(f.type(), tparams).substitute(subst), visiting));
+              }
+              case Sum s -> {
+                var tparams = typeParamNames(s.typeParams());
+                var subst = substitution(s.typeParams(), type.arguments());
+                yield s.variants().stream()
+                    .flatMap(v -> v.fields().stream())
+                    .allMatch(
+                        f ->
+                            isEquatable(owner.type(f.type(), tparams).substitute(subst), visiting));
+              }
+              case null, default -> true;
+            };
+        visiting.remove(key);
+        yield result;
+      }
+    };
+  }
+
+  static Set<String> typeParamNames(List<Token> typeParams) {
+    if (typeParams.isEmpty()) {
+      return Set.of();
+    }
+    var names = new LinkedHashSet<String>(typeParams.size());
+    for (Token param : typeParams) {
+      names.add(param.value());
+    }
+    return names;
+  }
+
+  static Map<String, Type> substitution(List<Token> typeParams, List<Type> typeArgs) {
+    if (typeParams.isEmpty() || typeParams.size() != typeArgs.size()) {
+      return Map.of();
+    }
+    var subst = new LinkedHashMap<String, Type>(typeParams.size());
+    for (int i = 0; i < typeParams.size(); i++) {
+      subst.put(typeParams.get(i).value(), typeArgs.get(i));
+    }
+    return subst;
   }
 
   // A variant's payload types are concrete once the subject of a match is known.
@@ -408,8 +623,14 @@ final class Symbols {
       default -> {
         Symbols owner = of(type.module());
         if (owner.declarations.get(type.name()) instanceof Sum sum) {
+          var tparams = typeParamNames(sum.typeParams());
+          var subst = substitution(sum.typeParams(), type.arguments());
           for (Variant variant : sum.variants()) {
-            result.put(type.name() + "." + variant.name().value(), owner.types(variant.fields()));
+            List<Type> fieldTypes =
+                variant.fields().stream()
+                    .map(f -> owner.type(f.type(), tparams).substitute(subst))
+                    .toList();
+            result.put(type.name() + "." + variant.name().value(), fieldTypes);
           }
         }
       }
@@ -418,7 +639,11 @@ final class Symbols {
   }
 
   List<Type> types(List<Parameter> params) {
-    return params.stream().map(p -> type(p.type())).toList();
+    return types(params, Set.of());
+  }
+
+  List<Type> types(List<Parameter> params, Set<String> typeParams) {
+    return params.stream().map(p -> type(p.type(), typeParams)).toList();
   }
 
   static String path(Expression expr) {

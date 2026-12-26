@@ -135,9 +135,13 @@ record CollectionCalls(
 
   Type listCall(
       Span span, List<Expression> args, Stdlib.Signature.ListGeneric kind, Type expected) {
-    boolean query =
-        kind == Stdlib.Signature.ListGeneric.LEN || kind == Stdlib.Signature.ListGeneric.IS_EMPTY;
-    if (!problems.arity(span, query ? 1 : 2, args.size())) {
+    int arity =
+        switch (kind) {
+          case LEN, IS_EMPTY -> 1;
+          case GET, PUSH, CONCAT, MAP, FILTER -> 2;
+          case FOLD -> 3;
+        };
+    if (!problems.arity(span, arity, args.size())) {
       for (Expression arg : args) {
         if (!isEmptyList(arg)) {
           check.apply(arg, UNKNOWN);
@@ -146,22 +150,50 @@ record CollectionCalls(
       return UNKNOWN;
     }
     Expression xs = args.getFirst();
-    if (query) {
+    if (kind == Stdlib.Signature.ListGeneric.LEN || kind == Stdlib.Signature.ListGeneric.IS_EMPTY) {
       listElement(xs, UNKNOWN);
       return kind == Stdlib.Signature.ListGeneric.LEN ? INT : BOOL;
+    }
+    if (kind == Stdlib.Signature.ListGeneric.MAP) {
+      Type a = listElement(xs, UNKNOWN);
+      Type expectedB = expected.name().equals("List") ? expected.arguments().getFirst() : UNKNOWN;
+      Type fnHint = a.equals(UNKNOWN) ? UNKNOWN : Type.fn(false, List.of(a), expectedB);
+      Type fnType = check.apply(args.get(1), fnHint);
+      if (fnType.isPureFn() && fnType.paramCount() == 1) {
+        return !expectedB.equals(UNKNOWN) ? expected : listType(fnType.returnType());
+      }
+      return UNKNOWN;
+    }
+    if (kind == Stdlib.Signature.ListGeneric.FILTER) {
+      Type hint =
+          expected.name().equals("List") && !expected.containsUnknown() ? expected : UNKNOWN;
+      Type a = listElement(xs, hint);
+      Type fnHint = a.equals(UNKNOWN) ? UNKNOWN : Type.fn(false, List.of(a), BOOL);
+      check.apply(args.get(1), fnHint);
+      return hint.equals(UNKNOWN) ? listType(a) : hint;
+    }
+    if (kind == Stdlib.Signature.ListGeneric.FOLD) {
+      Type a = listElement(xs, UNKNOWN);
+      Type b = check.apply(args.get(1), expected);
+      Type fnHint =
+          a.equals(UNKNOWN) || b.equals(UNKNOWN) ? UNKNOWN : Type.fn(false, List.of(b, a), b);
+      check.apply(args.get(2), fnHint);
+      return expected.equals(UNKNOWN) || expected.containsUnknown() ? b : expected;
     }
 
     Expression other = args.getLast();
     if (kind == Stdlib.Signature.ListGeneric.GET) {
       Type hint =
-          expected.name().equals("Option") ? listType(expected.arguments().getFirst()) : UNKNOWN;
+          expected.name().equals("Option") && !expected.containsUnknown()
+              ? listType(expected.arguments().getFirst())
+              : UNKNOWN;
       Type element = listElement(xs, hint);
       check.apply(other, INT);
       return hint.equals(UNKNOWN) ? Type.optionType(element) : expected;
     }
 
     boolean concat = kind == Stdlib.Signature.ListGeneric.CONCAT;
-    Type hint = expected.name().equals("List") ? expected : UNKNOWN;
+    Type hint = expected.name().equals("List") && !expected.containsUnknown() ? expected : UNKNOWN;
     // With no result type, push([], value) and concat([], ys) can infer T from the right.
     if (hint.equals(UNKNOWN) && isEmptyList(xs) && !(concat && isEmptyList(other))) {
       Type element = concat ? listElement(other, UNKNOWN) : check.apply(other, UNKNOWN);
@@ -198,7 +230,7 @@ record CollectionCalls(
       return UNKNOWN;
     }
     if (kind == Stdlib.Signature.MapGeneric.EMPTY) {
-      if (!expected.name().equals("Map")) {
+      if (!expected.name().equals("Map") || expected.containsUnknown()) {
         problems.error(E201_TYPE_ANNOTATION_NEEDED, span, "Provide a type for the empty map");
         return UNKNOWN;
       }
@@ -288,7 +320,7 @@ record CollectionCalls(
       return UNKNOWN;
     }
     if (kind == Stdlib.Signature.SetGeneric.EMPTY) {
-      if (!expected.name().equals("Set")) {
+      if (!expected.name().equals("Set") || expected.containsUnknown()) {
         problems.error(E201_TYPE_ANNOTATION_NEEDED, span, "Provide a type for the empty set");
         return UNKNOWN;
       }
@@ -297,14 +329,14 @@ record CollectionCalls(
     if (kind == Stdlib.Signature.SetGeneric.OF) {
       Expression xs = args.getFirst();
       Type hint =
-          expected.name().equals("Set")
+          expected.name().equals("Set") && !expected.containsUnknown()
               ? new Type("List", List.of(expected.arguments().getFirst()))
               : UNKNOWN;
       Type element = listElement(xs, hint);
       if (!element.equals(UNKNOWN) && !symbols.isHashable(element)) {
         problems.error(E210_NOT_HASHABLE, xs.span(), "Type '" + element + "' is not Hashable");
       }
-      return expected.name().equals("Set") ? expected : setType(element);
+      return !hint.equals(UNKNOWN) ? expected : setType(element);
     }
     Type hint =
         expected.name().equals("Set")

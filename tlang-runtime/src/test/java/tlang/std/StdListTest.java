@@ -87,4 +87,14 @@ class StdListTest {
         IllegalArgumentException.class, () -> StdList.range(Long.MIN_VALUE, Long.MAX_VALUE));
     assertThrows(IllegalArgumentException.class, () -> StdList.range(Long.MIN_VALUE, 1L));
   }
+
+  @Test
+  void mapsFiltersAndFoldsLists() {
+    var xs = new TList<>(List.of(1L, 2L, 3L, 4L));
+    assertEquals(List.of("2", "4", "6", "8"), StdList.map(xs, x -> Long.toString(x * 2)).values());
+    assertEquals(List.of(2L, 4L), StdList.filter(xs, x -> x % 2 == 0).values());
+    assertEquals(10L, StdList.fold(xs, 0L, Long::sum));
+    assertEquals(List.of(), StdList.map(new TList<Long>(List.of()), x -> x + 1).values());
+    assertEquals(42L, StdList.fold(new TList<Long>(List.of()), 42L, Long::sum));
+  }
 }
